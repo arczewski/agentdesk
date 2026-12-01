@@ -1,0 +1,525 @@
+// Review sessions: comments, agent runs (review / fix / implement / adapt), hooks, history.
+
+import { icon } from './icons.js';
+import { h, api, S, app, toast, guard, clear, modal, confirmDlg, promptDlg, section, ago, fmtDate, statusLabel, lsGet, lsSet, qs } from './util.js';
+
+// ------------------------------------------------------------------ helpers
+
+export function commentsFor(path) {
+  return S.session ? (S.session.comments || []).filter(c => c.file === path) : [];
+}
+
+function loc(c) {
+  let s = c.file || '(general)';
+  if (c.line) s += `:${c.line}${c.endLine && c.endLine > c.line ? '-' + c.endLine : ''}`;
+  if (c.side === 'old') s += ' (old)';
+  return s;
+}
+
+async function updateComment(c, patch) {
+  await api('/api/comment/update', { sessionId: S.session.id, id: c.id, ...patch });
+}
+
+export function renderComment(c, { onLoc } = {}) {
+  const [lbl, color] = statusLabel[c.status] || [c.status, ''];
+  const g = (fn) => guard(fn);
+  const acts = [];
+  const btn = (label, fn, cls = '') => h('button', { class: `btn small ${cls}`, onclick: g(fn) }, label);
+  const edit = async () => {
+    const t = await promptDlg('Edit comment', null, c.text, { multiline: true, okLabel: 'Save' });
+    if (t !== null && t.trim() && t !== c.text) await updateComment(c, { text: t });
+  };
+  const reply = async () => {
+    const t = await promptDlg('Reply', 'Your reply is included in the next prompt', '', { multiline: true, okLabel: 'Reply' });
+    if (t && t.trim()) await updateComment(c, { reply: t });
+  };
+  if (c.author === 'agent') {
+    if (c.status === 'pending') {
+      acts.push(btn([icon('check', 13), 'Accept'], () => updateComment(c, { status: 'accepted' })), btn([icon('x', 13), 'Reject'], () => updateComment(c, { status: 'rejected' })), btn('Edit', edit));
+    } else if (c.status === 'accepted' || c.status === 'rejected') {
+      acts.push(btn('Undo', () => updateComment(c, { status: 'pending' })));
+      if (c.status === 'accepted') acts.push(btn('Mark resolved', () => updateComment(c, { status: 'resolved' })));
+    } else {
+      acts.push(btn('Reopen', () => updateComment(c, { status: 'pending' })));
+    }
+    acts.push(btn('Reply', reply));
+  } else {
+    if (c.status === 'open') acts.push(btn('Resolve', () => updateComment(c, { status: 'resolved' })), btn('Edit', edit));
+    else acts.push(btn('Reopen', () => updateComment(c, { status: 'open' })));
+    acts.push(btn('Delete', async () => {
+      if (await confirmDlg('Delete comment', 'Delete this comment? (The deletion is kept in the session history.)', { okLabel: 'Delete', danger: true }))
+        await api('/api/comment/delete', { sessionId: S.session.id, id: c.id });
+    }));
+  }
+  return h('div', { class: `comment ${c.author === 'agent' ? 'agent' : ''} st-${c.status}`, dataset: { cid: c.id } },
+    h('div', { class: 'chead' },
+      h('span', { class: `badge ${c.author === 'agent' ? 'purple' : 'blue'}` }, c.author === 'agent' ? 'agent' : 'you'),
+      c.severity ? h('span', { class: `badge ${c.severity === 'high' ? 'red' : c.severity === 'medium' ? 'yellow' : ''}` }, c.severity) : null,
+      h('span', { class: `badge ${color}` }, lbl),
+      c.file ? h('span', { class: 'loc', title: 'Open', onclick: onLoc || (() => app.openFile(c.file, c.line, c.endLine)) }, loc(c)) : null,
+      h('span', { class: 'muted' }, `round ${c.round || 1}`)),
+    h('div', { class: 'ctext' }, c.text),
+    (c.replies || []).map(r => h('div', { class: 'reply' }, `${r.author === 'user' ? 'you' : r.author}: ${r.text}`)),
+    S.session && S.session.comments?.some(x => x.id === c.id) ? h('div', { class: 'cacts' }, acts) : null);
+}
+
+// ------------------------------------------------------------------ sessions
+
+export async function loadActiveSession() {
+  const id = S.activeId;
+  if (!id) { S.session = null; return; }
+  try { S.session = await api(`/api/session?id=${encodeURIComponent(id)}`); }
+  catch { S.session = null; S.activeId = ''; }
+}
+
+export async function setActive(id) {
+  await api('/api/session/activate', { id: id || '' });
+  S.activeId = id || '';
+  await loadActiveSession();
+  app.onSessionChanged();
+}
+
+async function branchesForSelect() {
+  try {
+    const b = await api('/api/git/branches');
+    return [...b.local.map(x => x.name), ...b.remote.map(x => x.name)];
+  } catch { return []; }
+}
+
+export async function newSessionDialog(kind = 'review') {
+  const [names, base] = await Promise.all([branchesForSelect(), api('/api/git/defaultbase').catch(() => ({ base: '' }))]);
+  return new Promise(res => {
+    const title = h('input', { type: 'text', placeholder: kind === 'review' ? `Review ${S.state.branch}` : 'Short title', autofocus: true });
+    const baseIn = h('input', { type: 'text', value: base.base, list: 'dl-branches' });
+    const dl = h('datalist', { id: 'dl-branches' }, names.map(n => h('option', { value: n })));
+    const details = kind === 'implement' ? h('textarea', { rows: 10, placeholder: 'Describe what should be implemented…' }) : null;
+    let done = false;
+    modal({
+      title: kind === 'implement' ? 'New implementation session' : 'New review session',
+      body: [
+        h('label', { class: 'field' }, h('span', null, 'Title'), title),
+        details ? h('label', { class: 'field' }, h('span', null, 'Implementation details (becomes $DETAILS)'), details) : null,
+        h('label', { class: 'field' }, h('span', null, 'Base branch / ref (the agent reviews base...HEAD plus uncommitted work)'), baseIn, dl),
+        h('div', { class: 'hint' }, 'A session gets its own GUID folder in .agentdesk/sessions with the full history: prompts, steering, terminal output, comments and their status changes.'),
+      ],
+      buttons: [{ label: 'Cancel' }, {
+        label: 'Create', primary: true, onClick: async () => {
+          if (details && !details.value.trim()) { toast('Please describe the implementation', 'warn'); return false; }
+          const s = await api('/api/session/new', { kind, title: title.value, base: baseIn.value.trim(), details: details ? details.value : '' });
+          done = true;
+          await setActive(s.id);
+          res(S.session);
+        },
+      }],
+      onClose: () => { if (!done) res(null); },
+    });
+  });
+}
+
+export async function ensureSession(kind = 'review') {
+  if (S.session && S.session.status !== 'closed') return S.session;
+  const ok = await confirmDlg('No active session', 'Comments belong to a review session. Start a new review session now?', { okLabel: 'Start review session' });
+  if (!ok) return null;
+  return newSessionDialog(kind);
+}
+
+export async function addCommentFlow({ file, line, endLine = 0, side = 'new', snippet = '' }) {
+  const s = await ensureSession('review');
+  if (!s) return;
+  const ta = h('textarea', { rows: 6, placeholder: 'Your review comment… (Ctrl/Cmd+Enter to add)', autofocus: true });
+  modal({
+    title: h('span', null, 'Comment on ', h('span', { class: 'mono' }, `${file}:${line}${endLine > line ? '-' + endLine : ''}${side === 'old' ? ' (old)' : ''}`)),
+    body: [snippet ? h('pre', { class: 'block', style: { maxHeight: '160px' } }, snippet) : null, ta,
+      h('div', { class: 'hint' }, `Session: ${s.title}`)],
+    buttons: [{ label: 'Cancel' }, {
+      label: 'Add comment', primary: true, onClick: async () => {
+        if (!ta.value.trim()) return false;
+        await api('/api/comment/add', { sessionId: s.id, file, line, endLine, side, text: ta.value, snippet });
+      },
+    }],
+  });
+}
+
+// ------------------------------------------------------------------ hooks
+
+export async function runHooks(event, vars = {}, sessionId = '') {
+  const hooks = (S.settings?.merged?.hooks || []).filter(x => x.event === event && x.enabled !== false);
+  for (const hk of hooks) {
+    const { cols, rows } = app.terms.size();
+    const info = await api('/api/hook/run', { hookId: hk.id, event, vars, sessionId, cols, rows });
+    await app.terms.add(info, true);
+    const wait = hk.blocking !== false && event.startsWith('pre-');
+    if (!wait) continue;
+    const close = toast(`Waiting for ${event} hook "${hk.name || hk.command}" to finish…`, 'info', 0);
+    const code = await app.terms.waitExit(info.id);
+    close();
+    if (code !== 0) {
+      const go = await confirmDlg('Hook failed', `${event} hook "${hk.name || hk.command}" exited with code ${code}.\nContinue anyway?`, { okLabel: 'Continue anyway', danger: true });
+      if (!go) throw new Error(`${event} hook failed (exit ${code})`);
+    }
+  }
+}
+
+// ------------------------------------------------------------------ runs
+
+const ACTION_LABEL = { review: 'Review', fix: 'Fix', implement: 'Implement', adapt: 'Adapt / improve steering' };
+
+export async function runAction(action) {
+  let s = S.session;
+  let details = '';
+  if (action === 'adapt') {
+    const ok = await confirmDlg('Adapt / Improve', `The agent will read the last ${S.settings?.merged?.adaptSessionCount || 10} sessions (prompts, your comments, accepted/rejected findings, agent summaries) and suggest 10 improvements to the steering rules. You choose which ones to apply.`, { okLabel: 'Prepare prompt' });
+    if (!ok) return;
+    s = await api('/api/session/new', { kind: 'adapt' });
+  } else if (action === 'implement') {
+    if (!s || s.kind !== 'implement' || s.status === 'closed') {
+      s = await newSessionDialog('implement');
+      if (!s) return;
+    } else {
+      const d = await promptDlg('Continue implementation', 'Additional instructions for this round (optional — original task is kept)', '', { multiline: true, okLabel: 'Next' });
+      if (d === null) return;
+      details = d.trim() ? `${s.details}\n\nAdditional instructions:\n${d}` : '';
+    }
+  } else {
+    if (!s || s.status === 'closed') { s = await ensureSession('review'); if (!s) return; }
+    if (action === 'fix') {
+      const n = (s.comments || []).filter(c => (c.author === 'user' && c.status === 'open') || (c.author === 'agent' && c.status === 'accepted')).length;
+      if (!n && !await confirmDlg('Nothing to fix', 'There are no open comments or accepted agent findings in this session. Run fix anyway?', { okLabel: 'Run anyway' })) return;
+    }
+  }
+  await runHooks(`pre-${action}`, { SESSION_ID: s.id }, s.id);
+  const pv = await api('/api/run/preview', { sessionId: s.id, action, details });
+  const launch = async (promptText) => {
+    const { cols, rows } = app.terms.size();
+    const body = { sessionId: s.id, action, details, cols, rows };
+    if (promptText !== null && promptText !== pv.prompt) body.prompt = promptText;
+    const r = await api('/api/run/start', body);
+    for (const w of r.warnings || []) toast(w, 'warn', 9000);
+    await app.terms.add(r.term, true);
+    if (action === 'adapt') app.openSession(s.id);
+    runHooks(`post-${action}`, { SESSION_ID: s.id }, s.id).catch(() => {});
+  };
+  if (lsGet('skipPreview', false)) return launch(null);
+  const ta = h('textarea', { class: 'prompt', value: pv.prompt, spellcheck: 'false' });
+  const skip = h('input', { type: 'checkbox' });
+  modal({
+    title: `${ACTION_LABEL[action]} — round ${pv.round}`,
+    xwide: true,
+    body: [
+      h('table', { class: 'kv' },
+        h('tr', null, h('td', null, 'Session'), h('td', null, s.title)),
+        h('tr', null, h('td', null, 'Command'), h('td', { class: 'mono' }, pv.commandTemplate)),
+        action !== 'adapt' ? h('tr', null, h('td', null, 'Base'), h('td', { class: 'mono' }, pv.base)) : null,
+        h('tr', null, h('td', null, 'Comments included'), h('td', null, String(pv.comments)))),
+      (pv.warnings || []).map(w => h('div', { class: 'warn' }, 'Warning: ' + w)),
+      h('div', { class: 'hint' }, 'This is the exact $PROMPT (template + comments + history + steering). Edit it if needed — the version you launch is stored in the session.'),
+      ta,
+    ],
+    footLeft: h('label', { class: 'chk' }, skip, 'Don\'t show this preview again'),
+    buttons: [{ label: 'Cancel' }, {
+      label: `Launch ${action}`, primary: true, onClick: async () => {
+        if (skip.checked) lsSet('skipPreview', true);
+        await launch(ta.value);
+      },
+    }],
+  });
+}
+
+// ------------------------------------------------------------------ sidebar: active session
+
+export class ReviewPanel {
+  constructor() {
+    this.el = h('div', { class: 'col', style: { height: '100%', gap: '0' } });
+    this.filter = lsGet('commentFilter', 'active');
+    this.changes = null;
+  }
+
+  async refreshChanges() {
+    const s = S.session;
+    if (!s || s.kind === 'adapt' || !S.state.isRepo) { this.changes = null; return; }
+    const base = s.base || (await api('/api/git/defaultbase')).base;
+    try { this.changes = { base, ...(await api(`/api/git/changes?${qs({ base })}`)) }; } catch (e) { this.changes = { base, files: [], error: e.message }; }
+  }
+
+  async render(refetch = true) {
+    if (refetch) await this.refreshChanges();
+    const s = S.session;
+    clear(this.el);
+    const head = h('div', { class: 'side-head' }, h('span', { class: 'grow' }, 'Review session'),
+      h('button', { class: 'iconbtn', title: 'New review session', onclick: guard(() => newSessionDialog('review')) }, icon('plus')),
+      h('button', { class: 'iconbtn', title: 'Refresh', onclick: guard(async () => { await loadActiveSession(); await this.render(); }) }, icon('refresh')));
+    this.el.append(head);
+    const body = h('div', { class: 'side-body' });
+    this.el.append(body);
+    if (!s) {
+      body.append(h('div', { class: 'pad col' },
+        h('div', { class: 'muted' }, 'No active session. Start one, then click line numbers in files or diffs to leave comments. Review sends them to the agent.'),
+        h('button', { class: 'btn primary', onclick: guard(() => newSessionDialog('review')) }, 'Start review session'),
+        h('button', { class: 'btn', onclick: guard(() => runAction('implement')) }, 'New implementation…'),
+        h('button', { class: 'btn', onclick: () => app.showView('history') }, 'Resume an earlier session…')));
+      return;
+    }
+    const comments = s.comments || [];
+    const fixable = comments.filter(c => (c.author === 'user' && c.status === 'open') || (c.author === 'agent' && c.status === 'accepted')).length;
+    const pending = comments.filter(c => c.author === 'agent' && c.status === 'pending');
+    const running = (s.rounds || []).some(r => r.status === 'running' && r.termAlive);
+    const kindBadge = { review: 'blue', implement: 'green', adapt: 'purple' }[s.kind] || '';
+    body.append(h('div', { class: 'pad col' },
+      h('div', { class: 'row' }, h('span', { class: `badge ${kindBadge}` }, s.kind), s.status === 'closed' ? h('span', { class: 'badge' }, 'closed') : null,
+        running ? h('span', { class: 'badge yellow' }, 'agent running') : null),
+      h('div', { style: { fontWeight: 600, cursor: 'pointer' }, title: 'Rename', onclick: guard(async () => {
+        const t = await promptDlg('Rename session', 'Title', s.title);
+        if (t && t.trim()) await api('/api/session/update', { id: s.id, title: t.trim() });
+      }) }, s.title),
+      s.details ? h('div', { class: 'dim', style: { whiteSpace: 'pre-wrap', maxHeight: '90px', overflow: 'auto', fontSize: '12px' } }, s.details) : null,
+      s.kind !== 'adapt' ? h('div', { class: 'row muted', style: { fontSize: '12px' } }, `⎇ ${s.branch || '?'}  ·  base `,
+        h('a', { href: '#', onclick: guard(async (e) => {
+          e.preventDefault();
+          const b = await promptDlg('Base ref', 'Compare against (branch, tag or commit)', s.base || '');
+          if (b !== null) await api('/api/session/update', { id: s.id, base: b.trim() });
+        }) }, s.base || '(default)')) : null,
+      h('div', { class: 'row wrap' },
+        s.kind === 'implement'
+          ? h('button', { class: 'btn impl primary', onclick: guard(() => runAction('implement')) }, (s.rounds || []).length ? [icon('play', 14), 'Continue'] : [icon('play', 14), 'Implement'])
+          : h('button', { class: 'btn review primary', onclick: guard(() => runAction('review')) }, (s.rounds || []).some(r => r.action === 'review') ? [icon('play', 14), 'Re-review'] : [icon('play', 14), 'Review']),
+        h('button', { class: 'btn fix', onclick: guard(() => runAction('fix')), title: 'Send open comments + accepted findings to the agent to fix' }, icon('pencil', 14), `Fix (${fixable})`),
+        s.kind === 'implement' ? h('button', { class: 'btn review', onclick: guard(() => runAction('review')) }, 'Review') : null),
+      h('div', { class: 'row wrap' },
+        h('button', { class: 'btn small', onclick: () => app.openSession(s.id) }, 'History & details'),
+        s.status !== 'closed'
+          ? h('button', { class: 'btn small', onclick: guard(async () => { await api('/api/session/update', { id: s.id, status: 'closed' }); await setActive(''); }) }, 'Close session')
+          : h('button', { class: 'btn small', onclick: guard(() => api('/api/session/update', { id: s.id, status: 'active' })) }, 'Reopen'))));
+
+    // rounds
+    if ((s.rounds || []).length) {
+      const list = h('div');
+      for (const r of [...s.rounds].reverse()) {
+        const st = r.status === 'running' ? (r.termAlive ? ['running', 'yellow'] : ['detached', '']) : r.exitCode === 0 ? ['done', 'green'] : ['exit ' + r.exitCode, 'red'];
+        list.append(h('div', { class: 'list-row', onclick: () => app.openSession(s.id) },
+          h('span', { class: 'mono muted' }, `#${r.n}`), h('span', null, r.action), h('span', { class: `badge ${st[1]}` }, st[0]),
+          r.response && (r.response.summary || r.response.text) ? h('span', { class: 'badge blue', title: r.response.summary || r.response.text }, 'response') : null,
+          h('span', { class: 'grow' }), h('span', { class: 'muted', style: { fontSize: '11px' } }, ago(r.started)),
+          h('span', { class: 'acts' },
+            r.termAlive ? h('button', { class: 'iconbtn', title: 'Show terminal', onclick: (e) => { e.stopPropagation(); app.terms.show(r.termId); } }, icon('terminal')) : null,
+            h('button', { class: 'iconbtn', title: 'Re-import response file', onclick: guard(async (e) => { e.stopPropagation(); const x = await api('/api/run/import', { sessionId: s.id, round: r.n }); toast(x.imported ? 'Response imported' : 'No response file yet', x.imported ? 'ok' : 'warn'); }) }, icon('download')))));
+      }
+      body.append(section(`Rounds (${s.rounds.length})`, list, { key: 'rounds' }));
+    }
+
+    // changed files vs base
+    if (this.changes) {
+      const files = this.changes.files || [];
+      const list = h('div');
+      if (this.changes.error) list.append(h('div', { class: 'pad warn' }, this.changes.error));
+      for (const f of files) {
+        const n = comments.filter(c => c.file === f.path).length;
+        list.append(h('div', { class: 'list-row', title: f.path, onclick: () => app.openDiff({ mode: 'base', base: this.changes.base, path: f.path, untracked: f.status === '?' }) },
+          h('span', { class: `stc st-${f.status === '?' ? 'A' : f.status}` }, f.status === '?' ? 'U' : f.status),
+          h('span', { class: 'path grow' }, f.path), n ? h('span', { class: 'badge blue' }, String(n)) : null,
+          h('span', { class: 'acts' }, h('button', { class: 'iconbtn', title: 'Open file', onclick: (e) => { e.stopPropagation(); app.openFile(f.path); } }, icon('external')))));
+      }
+      if (!files.length && !this.changes.error) list.append(h('div', { class: 'pad muted' }, 'No changes against base.'));
+      body.append(section(`Changes vs ${this.changes.base} (${files.length})`, list, {
+        key: 'changes',
+        actions: [h('button', { class: 'iconbtn', title: 'Open all as one diff', onclick: () => app.openDiff({ mode: 'base', base: this.changes.base, path: '' }) }, icon('layers'))],
+      }));
+    }
+
+    // comments
+    const filters = { active: 'Active', all: 'All', open: 'Open', pending: 'Needs triage', accepted: 'Accepted', rejected: 'Rejected', resolved: 'Resolved' };
+    const shown = comments.filter(c => this.filter === 'all' ? true : this.filter === 'active' ? ['open', 'pending', 'accepted'].includes(c.status) : c.status === this.filter);
+    const sel = h('select', { onchange: (e) => { this.filter = e.target.value; lsSet('commentFilter', this.filter); this.render(false); } },
+      Object.entries(filters).map(([k, v]) => h('option', { value: k, selected: k === this.filter }, v)));
+    const clist = h('div');
+    clist.append(h('div', { class: 'row pad', style: { paddingBottom: '0' } }, sel, h('span', { class: 'grow' }),
+      pending.length ? h('button', { class: 'btn small', onclick: guard(async () => { for (const c of pending) await updateComment(c, { status: 'accepted' }); }) }, `Accept all (${pending.length})`) : null,
+      pending.length ? h('button', { class: 'btn small', onclick: guard(async () => { if (await confirmDlg('Reject all', `Reject ${pending.length} pending agent findings?`, { danger: true, okLabel: 'Reject all' })) for (const c of pending) await updateComment(c, { status: 'rejected' }); }) }, 'Reject all') : null));
+    const byFile = new Map();
+    for (const c of shown.sort((a, b) => (a.file || '').localeCompare(b.file || '') || (a.line || 0) - (b.line || 0))) {
+      const k = c.file || '(general)';
+      if (!byFile.has(k)) byFile.set(k, []);
+      byFile.get(k).push(c);
+    }
+    if (!shown.length) clist.append(h('div', { class: 'pad muted' }, comments.length ? 'No comments match the filter.' : 'No comments yet. Click a line number in a file or diff to add one.'));
+    for (const [file, list] of byFile) {
+      clist.append(h('div', { class: 'list-row', style: { fontWeight: 600, fontSize: '12px' }, onclick: () => file !== '(general)' && app.openFile(file) }, h('span', { class: 'path grow' }, file)));
+      list.forEach(c => clist.append(renderComment(c)));
+    }
+    body.append(section(`Comments (${comments.length})`, clist, {
+      key: 'comments',
+      actions: [h('button', { class: 'iconbtn', title: 'Add general comment', onclick: guard(async () => {
+        const t = await promptDlg('General comment', 'Not tied to a line', '', { multiline: true });
+        if (t && t.trim()) await api('/api/comment/add', { sessionId: s.id, file: '', line: 0, text: t });
+      }) }, icon('plus'))],
+    }));
+  }
+}
+
+// ------------------------------------------------------------------ sidebar: history
+
+export class HistoryPanel {
+  constructor() { this.el = h('div', { class: 'col', style: { height: '100%', gap: '0' } }); this.q = ''; }
+  async render() {
+    const list = await api('/api/sessions');
+    clear(this.el);
+    this.el.append(h('div', { class: 'side-head' }, h('span', { class: 'grow' }, 'Sessions'),
+      h('button', { class: 'iconbtn', title: 'Clean up sessions older than retentionDays', onclick: guard(async () => { const r = await api('/api/cleanup', {}); toast(`Removed ${r.removed} old session(s)`); this.render(); }) }, icon('eraser')),
+      h('button', { class: 'iconbtn', title: 'Refresh', onclick: guard(() => this.render()) }, icon('refresh'))));
+    const body = h('div', { class: 'side-body' });
+    const results = h('div');
+    const draw = () => {
+      clear(results);
+      const q = this.q.toLowerCase();
+      const shown = list.filter(s => !q || s.title.toLowerCase().includes(q) || s.kind.includes(q) || (s.branch || '').toLowerCase().includes(q));
+      if (!shown.length) results.append(h('div', { class: 'pad muted' }, 'No sessions.'));
+      for (const s of shown) {
+        const active = s.id === S.activeId;
+        results.append(h('div', { class: 'list-row', style: { alignItems: 'flex-start', flexDirection: 'column', gap: '2px', background: active ? '#24324d' : '' }, onclick: () => app.openSession(s.id) },
+          h('div', { class: 'row', style: { width: '100%' } },
+            h('span', { class: `badge ${{ review: 'blue', implement: 'green', adapt: 'purple' }[s.kind] || ''}` }, s.kind),
+            h('span', { class: 'ellipsis grow', style: { fontWeight: active ? 600 : 400 } }, s.title),
+            s.status === 'closed' ? h('span', { class: 'muted', style: { fontSize: '11px' } }, 'closed') : null),
+          h('div', { class: 'muted', style: { fontSize: '11px' } }, `${ago(s.updated)} · ${s.rounds} round(s) · ${s.comments} comment(s)${s.open ? ` · ${s.open} open` : ''}${s.branch ? ' · ⎇ ' + s.branch : ''}`)));
+      }
+    };
+    body.append(h('div', { class: 'pad col' },
+      h('button', { class: 'btn adapt', onclick: guard(() => runAction('adapt')), title: 'Suggest steering improvements from recent sessions' }, icon('sparkles', 14), 'Adapt / improve steering'),
+      h('input', { type: 'text', placeholder: 'Filter sessions…', value: this.q, oninput: (e) => { this.q = e.target.value; draw(); } })), results);
+    this.el.append(body);
+    draw();
+  }
+}
+
+// ------------------------------------------------------------------ tab: session details
+
+export class SessionView {
+  constructor(id) {
+    this.id = id;
+    this.el = h('div', { class: 'doc' });
+    this.open = new Set();
+  }
+
+  async refresh() {
+    let s;
+    try { s = await api(`/api/session?id=${encodeURIComponent(this.id)}`); }
+    catch (e) { clear(this.el).append(h('div', { class: 'muted' }, e.message)); return; }
+    this.s = s;
+    const st = this.el.scrollTop;
+    clear(this.el);
+    const active = S.activeId === s.id;
+    this.el.append(
+      h('h2', null, s.title),
+      h('div', { class: 'row wrap', style: { marginBottom: '10px' } },
+        h('span', { class: 'badge blue' }, s.kind), h('span', { class: 'badge' }, s.status), active ? h('span', { class: 'badge green' }, 'active') : null,
+        h('span', { class: 'grow' }),
+        !active && s.kind !== 'adapt' ? h('button', { class: 'btn small primary', onclick: guard(() => setActive(s.id)) }, 'Make active') : null,
+        s.kind === 'adapt' ? h('button', { class: 'btn small', onclick: guard(() => runAction('adapt')) }, 'Run new adapt') : null,
+        h('button', { class: 'btn small danger', onclick: guard(async () => {
+          if (!await confirmDlg('Delete session', `Permanently delete session "${s.title}" and all its history files? This cannot be undone.`, { okLabel: 'Delete', danger: true })) return;
+          await api('/api/session/delete', { id: s.id });
+          app.closeTab(`session:${s.id}`);
+          if (active) await setActive('');
+        }) }, 'Delete')),
+      h('table', { class: 'kv' },
+        row('Session id', h('span', { class: 'mono' }, s.id)),
+        row('Branch', s.branch), row('Base', s.base || '(default)'), row('Worktree', h('span', { class: 'mono' }, s.worktree || '')),
+        row('Head at start', h('span', { class: 'mono' }, (s.head || '').slice(0, 12))),
+        row('Created', fmtDate(s.created)), row('Updated', fmtDate(s.updated)),
+        s.details ? row('Details', h('div', { style: { whiteSpace: 'pre-wrap' } }, s.details)) : null));
+
+    if (s.kind === 'adapt') this.el.append(this.renderSuggestions(s));
+
+    this.el.append(h('h3', null, `Rounds (${(s.rounds || []).length})`));
+    if (!(s.rounds || []).length) this.el.append(h('div', { class: 'muted' }, 'No agent runs yet.'));
+    for (const r of [...(s.rounds || [])].reverse()) this.el.append(this.renderRound(s, r));
+
+    const comments = s.comments || [];
+    this.el.append(h('h3', null, `Comments (${comments.length})`));
+    if (!comments.length) this.el.append(h('div', { class: 'muted' }, 'No comments.'));
+    const prev = S.session;
+    // render with action buttons only when this is the active session
+    for (const c of comments) this.el.append(active ? renderComment(c) : renderComment(c, {}));
+    S.session = prev;
+
+    const evs = s.events || [];
+    this.el.append(h('h3', null, `Timeline (${evs.length} events)`));
+    const tl = h('div', { class: 'timeline' });
+    for (const e of [...evs].reverse()) {
+      const { at, type, ...rest } = e;
+      tl.append(h('div', { class: 'ev' }, h('span', { class: 'at' }, fmtDate(at)), h('b', null, type),
+        h('span', { class: 'dim ellipsis', title: JSON.stringify(rest, null, 1) }, summarizeEvent(type, rest))));
+    }
+    this.el.append(tl);
+    this.el.scrollTop = st;
+  }
+
+  renderRound(s, r) {
+    const st = r.status === 'running' ? (r.termAlive ? ['running', 'yellow'] : ['not attached', '']) : r.exitCode === 0 ? ['exit 0', 'green'] : [`exit ${r.exitCode}`, 'red'];
+    const out = h('div');
+    const files = [['Prompt', r.promptFile, false], ['Command', r.commandFile, false], ['Response', r.responseFile, false], ['Terminal (clean)', r.logFile, true], ['Terminal (raw)', r.logFile, false]];
+    const show = guard(async (label, name, clean) => {
+      const key = `${r.n}:${label}`;
+      if (this.open.has(key)) { this.open.delete(key); clear(out); return; }
+      this.open.clear(); this.open.add(key);
+      let content;
+      try { content = (await api(`/api/session/file?${qs({ id: s.id, name, clean: clean ? 1 : 0 })}`)).content; }
+      catch { content = '(not available)'; }
+      clear(out).append(h('pre', { class: 'block' }, content || '(empty)'));
+    });
+    const resp = r.response || {};
+    return h('div', { class: 'card' },
+      h('div', { class: 'ch' }, h('b', null, `#${r.n} ${r.action}`), h('span', { class: `badge ${st[1]}` }, st[0]), r.edited ? h('span', { class: 'badge yellow' }, 'prompt edited') : null,
+        h('span', { class: 'muted' }, `${fmtDate(r.started)}${r.ended ? ' → ' + fmtDate(r.ended) : ''}`), h('span', { class: 'grow' }),
+        r.termAlive ? h('button', { class: 'btn small', onclick: () => app.terms.show(r.termId) }, 'Show terminal') : null,
+        h('button', { class: 'btn small', onclick: guard(async () => { const x = await api('/api/run/import', { sessionId: s.id, round: r.n }); toast(x.imported ? 'Response imported' : 'No response file yet', x.imported ? 'ok' : 'warn'); }) }, 'Re-import response')),
+      h('div', { class: 'muted mono', style: { fontSize: '12px', margin: '4px 0' } }, r.commandTemplate),
+      (r.steering || []).length ? h('div', { class: 'hint' }, `${r.steering.length} steering rule(s) applied · ${(r.commentIds || []).length} comment(s) sent`) : h('div', { class: 'hint' }, `${(r.commentIds || []).length} comment(s) sent`),
+      resp.summary || resp.text ? h('div', { style: { margin: '6px 0', whiteSpace: 'pre-wrap' } }, h('b', null, 'Agent: '), resp.summary || resp.text) : null,
+      (resp.comments || []).length ? h('ul', null, resp.comments.map(c => h('li', null, h('span', { class: 'mono' }, `${c.file || ''}${c.line ? ':' + c.line : ''} `), c.text))) : null,
+      h('div', { class: 'row wrap', style: { marginTop: '6px' } }, files.map(([l, n, c]) => h('button', { class: 'btn small', onclick: () => show(l, n, c) }, l))),
+      out);
+  }
+
+  renderSuggestions(s) {
+    const sug = s.suggestions || [];
+    const wrap = h('div');
+    wrap.append(h('h3', null, `Suggested steering improvements (${sug.length})`));
+    if (!sug.length) {
+      wrap.append(h('div', { class: 'muted' }, 'Waiting for the agent to write its suggestions to the response file… (they appear here automatically)'));
+      return wrap;
+    }
+    const checks = [];
+    for (const x of sug) {
+      const cb = h('input', { type: 'checkbox', checked: x.status !== 'applied' });
+      const ta = h('textarea', { rows: 2, value: x.text, style: { width: '100%' } });
+      checks.push({ x, cb, ta });
+      wrap.append(h('div', { class: 'card suggestion' }, cb, h('div', { class: 'grow col' }, ta,
+        h('div', { class: 'hint' }, `contexts: ${(x.contexts || []).join(', ') || 'all'}${x.replaces ? ` · replaces ${x.replaces}` : ''}${x.status === 'applied' ? ` · applied (${x.appliedScope})` : ''}`),
+        x.reason ? h('div', { class: 'dim', style: { fontSize: '12px' } }, x.reason) : null)));
+    }
+    const scope = h('select', null, h('option', { value: 'project' }, 'Project steering (.agentdesk/settings.json)'), h('option', { value: 'user' }, 'User steering (~/.agentdesk/settings.json)'));
+    wrap.append(h('div', { class: 'row' }, scope, h('button', { class: 'btn primary', onclick: guard(async () => {
+      const picked = checks.filter(c => c.cb.checked).map(c => ({ ...c.x, text: c.ta.value }));
+      if (!picked.length) return toast('Nothing selected', 'warn');
+      const r = await api('/api/adapt/apply', { sessionId: s.id, scope: scope.value, suggestions: picked });
+      toast(`Applied ${r.applied} steering change(s)`, 'ok');
+    }) }, 'Apply selected')));
+    return wrap;
+  }
+}
+
+function row(k, v) { return h('tr', null, h('td', null, k), h('td', null, v)); }
+
+function summarizeEvent(type, e) {
+  switch (type) {
+    case 'comment-added': return `${e.comment?.file || ''}:${e.comment?.line || ''} — ${e.comment?.text || ''}`;
+    case 'comment-updated': return [e.status ? `${e.from} → ${e.status}` : '', e.text ? `text: ${e.text}` : '', e.reply ? `reply: ${e.reply}` : ''].filter(Boolean).join(' · ');
+    case 'comment-deleted': return `${e.comment?.file || ''}:${e.comment?.line || ''} — ${e.comment?.text || ''}`;
+    case 'round-started': return `#${e.round} ${e.action} · ${e.comments} comment(s) · ${e.command}`;
+    case 'round-ended': return `#${e.round} exit ${e.exitCode}`;
+    case 'response-imported': return `#${e.round} · ${e.items} item(s)`;
+    case 'hook-started': return `${e.event}: ${e.hook}`;
+    case 'hook-finished': return `${e.event}: ${e.hook} → exit ${e.exitCode}`;
+    default: return JSON.stringify(e).slice(0, 200);
+  }
+}

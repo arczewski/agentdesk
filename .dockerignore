@@ -1,0 +1,6 @@
+target
+.git
+.agentdesk
+*.log
+Dockerfile
+.dockerignore

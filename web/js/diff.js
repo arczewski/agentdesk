@@ -1,0 +1,175 @@
+// Unified-diff parser and renderer (unified / side-by-side) with inline review comments.
+
+import { icon } from './icons.js';
+import { h, S, app, clear, guard, lsGet, lsSet } from './util.js';
+import { renderComment, addCommentFlow, commentsFor } from './review.js';
+
+export function parseDiff(text) {
+  const files = [];
+  let f = null, hunk = null, o = 0, n = 0;
+  const newFile = () => { f = { oldPath: '', newPath: '', status: 'M', binary: false, hunks: [], meta: [] }; files.push(f); hunk = null; };
+  for (const line of text.split('\n')) {
+    if (line.startsWith('diff --git ') || line.startsWith('diff --cc ')) {
+      newFile();
+      const m = /^diff --git a\/(.*) b\/(.*)$/.exec(line);
+      if (m) { f.oldPath = m[1]; f.newPath = m[2]; }
+      continue;
+    }
+    if (!f) { if (line.startsWith('--- ')) newFile(); else continue; }
+    if (line.startsWith('@@')) {
+      const m = /^@@+ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@+(.*)$/.exec(line);
+      hunk = { header: line, lines: [] };
+      o = m ? +m[1] : 0; n = m ? +m[2] : 0;
+      f.hunks.push(hunk);
+      continue;
+    }
+    if (!hunk) {
+      if (line.startsWith('--- ')) { const p = line.slice(4); if (p === '/dev/null') f.status = 'A'; else f.oldPath = p.replace(/^a\//, ''); }
+      else if (line.startsWith('+++ ')) { const p = line.slice(4); if (p === '/dev/null') f.status = 'D'; else f.newPath = p.replace(/^b\//, ''); }
+      else if (line.startsWith('new file')) f.status = 'A';
+      else if (line.startsWith('deleted file')) f.status = 'D';
+      else if (line.startsWith('rename from ')) { f.status = 'R'; f.oldPath = line.slice(12); }
+      else if (line.startsWith('rename to ')) { f.status = 'R'; f.newPath = line.slice(10); }
+      else if (line.startsWith('Binary files') || line.startsWith('GIT binary patch')) f.binary = true;
+      else f.meta.push(line);
+      continue;
+    }
+    const c = line[0];
+    if (c === '+') hunk.lines.push({ t: '+', s: line.slice(1), n: n++ });
+    else if (c === '-') hunk.lines.push({ t: '-', s: line.slice(1), o: o++ });
+    else if (c === ' ') hunk.lines.push({ t: ' ', s: line.slice(1), o: o++, n: n++ });
+    else if (c === '\\') hunk.lines.push({ t: '\\', s: line });
+  }
+  for (const x of files) { if (!x.newPath) x.newPath = x.oldPath; if (!x.oldPath) x.oldPath = x.newPath; }
+  return files;
+}
+
+const ST_BADGE = { A: ['added', 'green'], D: ['deleted', 'red'], R: ['renamed', 'blue'], M: ['modified', 'yellow'] };
+
+export class DiffView {
+  /**
+   * load: async () => unified diff text
+   * commentable: comments can be added (diff vs working tree)
+   */
+  constructor({ title, load, commentable = false, subtitle }) {
+    this.load = load;
+    this.commentable = commentable;
+    this.mode = lsGet('diffMode', 'unified');
+    this.files = [];
+    this.collapsed = new Set();
+    this.el = h('div', { class: 'editor' });
+    this.modeBtn = h('button', { class: 'btn small', onclick: () => { this.mode = this.mode === 'unified' ? 'split' : 'unified'; lsSet('diffMode', this.mode); this.modeBtn.textContent = this.modeLabel(); this.render(); } }, this.modeLabel());
+    this.body = h('div', { class: `diff ${commentable ? 'commentable' : ''}` });
+    this.el.append(h('div', { class: 'toolbar' },
+      h('span', { class: 'path grow' }, title || ''),
+      subtitle ? h('span', { class: 'muted', style: { fontSize: '12px' } }, subtitle) : null,
+      commentable ? h('span', { class: 'hint' }, 'click a line number to comment') : null,
+      this.modeBtn,
+      h('button', { class: 'btn small', onclick: guard(() => this.refresh()) }, icon('refresh', 14), 'Refresh')), this.body);
+  }
+
+  modeLabel() { return this.mode === 'unified' ? 'Side by side' : 'Unified'; }
+
+  async refresh() {
+    const text = await this.load();
+    this.files = parseDiff(text || '');
+    this.render();
+  }
+
+  onSession() { if (this.commentable) this.render(); }
+
+  render() {
+    const st = this.body.scrollTop;
+    clear(this.body);
+    if (!this.files.length) { this.body.append(h('div', { class: 'diff-empty' }, 'No changes.')); return; }
+    for (const f of this.files) this.body.append(this.renderFile(f));
+    this.body.scrollTop = st;
+  }
+
+  renderFile(f) {
+    const path = f.newPath || f.oldPath;
+    const [lbl, color] = ST_BADGE[f.status] || ['changed', ''];
+    const comments = this.commentable ? commentsFor(path) : [];
+    const used = new Set();
+    let adds = 0, dels = 0;
+    for (const hk of f.hunks) for (const l of hk.lines) { if (l.t === '+') adds++; else if (l.t === '-') dels++; }
+    const wrap = h('div', { class: 'diff-file' });
+    const content = h('div', { style: { display: this.collapsed.has(path) ? 'none' : '' } });
+    const head = h('div', { class: 'diff-fhead', onclick: () => {
+      if (this.collapsed.has(path)) this.collapsed.delete(path); else this.collapsed.add(path);
+      content.style.display = this.collapsed.has(path) ? 'none' : '';
+    } },
+    h('span', { class: `badge ${color}` }, lbl),
+    h('span', { class: 'p grow ellipsis' }, f.status === 'R' ? `${f.oldPath} → ${f.newPath}` : path),
+    h('span', { class: 'muted', style: { fontSize: '12px' } }, h('span', { style: { color: 'var(--green)' } }, `+${adds}`), ' ', h('span', { style: { color: 'var(--red)' } }, `−${dels}`)),
+    f.status !== 'D' ? h('button', { class: 'btn small', onclick: (e) => { e.stopPropagation(); app.openFile(path); } }, 'Open file') : null);
+    wrap.append(head, content);
+    if (f.binary) { content.append(h('div', { class: 'bin' }, 'Binary file changed')); return wrap; }
+    if (!f.hunks.length) { content.append(h('div', { class: 'bin' }, f.meta.join('\n') || 'No textual changes (mode/rename only)')); return wrap; }
+
+    const commentRow = (side, line, colspan) => {
+      const list = comments.filter(c => (c.side || 'new') === side && (c.endLine || c.line) === line);
+      if (!list.length) return null;
+      list.forEach(c => used.add(c.id));
+      return h('tr', { class: 'crow' }, h('td', { colspan }, list.map(c => renderComment(c, { onLoc: () => app.openFile(path, c.line, c.endLine) }))));
+    };
+    const lnCell = (num, side, text, extraCls = '') => {
+      const can = this.commentable && num && !(side === 'new' && f.status === 'D');
+      return h('td', { class: `ln ${can ? 'can' : ''} ${extraCls}`, title: can ? 'Comment on this line' : null,
+        onclick: can ? () => addCommentFlow({ file: path, line: num, side, snippet: text }) : null }, num ? String(num) : '');
+    };
+
+    const table = h('table', null, this.mode === 'unified'
+      ? h('colgroup', null, h('col', { style: { width: '52px' } }), h('col', { style: { width: '52px' } }), h('col', { style: { width: '18px' } }), h('col'))
+      : h('colgroup', null, h('col', { style: { width: '52px' } }), h('col'), h('col', { style: { width: '52px' } }), h('col')));
+    if (this.mode === 'unified') {
+      for (const hk of f.hunks) {
+        table.append(h('tr', { class: 'hunk' }, h('td', { colspan: 4 }, hk.header)));
+        for (const l of hk.lines) {
+          if (l.t === '\\') { table.append(h('tr', null, h('td', { class: 'ln' }), h('td', { class: 'ln' }), h('td', { class: 'sg' }), h('td', { class: 'muted' }, l.s))); continue; }
+          const cls = l.t === '+' ? 'add' : l.t === '-' ? 'del' : '';
+          table.append(h('tr', { class: cls },
+            lnCell(l.o, 'old', l.s), lnCell(l.n, 'new', l.s),
+            h('td', { class: 'sg' }, l.t === ' ' ? '' : l.t), h('td', null, l.s)));
+          const cr = l.t === '-' ? commentRow('old', l.o, 4) : commentRow('new', l.n, 4);
+          if (cr) table.append(cr);
+        }
+      }
+    } else {
+      for (const hk of f.hunks) {
+        table.append(h('tr', { class: 'hunk' }, h('td', { colspan: 4 }, hk.header)));
+        const ls = hk.lines.filter(l => l.t !== '\\');
+        let i = 0;
+        while (i < ls.length) {
+          if (ls[i].t === ' ') {
+            const l = ls[i++];
+            table.append(h('tr', null, lnCell(l.o, 'old', l.s), h('td', null, l.s), lnCell(l.n, 'new', l.s), h('td', null, l.s)));
+            const cr = commentRow('new', l.n, 4); if (cr) table.append(cr);
+            continue;
+          }
+          const dels = [], adds = [];
+          while (i < ls.length && ls[i].t === '-') dels.push(ls[i++]);
+          while (i < ls.length && ls[i].t === '+') adds.push(ls[i++]);
+          const m = Math.max(dels.length, adds.length);
+          for (let k = 0; k < m; k++) {
+            const d = dels[k], a = adds[k];
+            table.append(h('tr', null,
+              d ? lnCell(d.o, 'old', d.s, 'code-del') : h('td', { class: 'ln empty' }),
+              h('td', { class: d ? 'code-del' : 'empty' }, d ? d.s : ''),
+              a ? lnCell(a.n, 'new', a.s, 'code-add') : h('td', { class: 'ln empty' }),
+              h('td', { class: a ? 'code-add' : 'empty' }, a ? a.s : '')));
+            const c1 = d ? commentRow('old', d.o, 4) : null; if (c1) table.append(c1);
+            const c2 = a ? commentRow('new', a.n, 4) : null; if (c2) table.append(c2);
+          }
+        }
+      }
+    }
+    const rest = comments.filter(c => !used.has(c.id));
+    if (rest.length) {
+      content.append(h('div', { class: 'hint', style: { padding: '4px 10px' } }, 'Comments on lines outside the visible hunks:'),
+        rest.map(c => renderComment(c, { onLoc: () => app.openFile(path, c.line, c.endLine) })));
+    }
+    content.append(table);
+    return wrap;
+  }
+}

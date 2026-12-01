@@ -1,0 +1,16 @@
+[package]
+name = "agentdesk"
+version = "0.1.0"
+edition = "2021"
+description = "Review-first desktop workbench for agent-driven development (zero external dependencies)"
+license = "Proprietary"
+
+# Intentionally NO [dependencies]: everything is built on the Rust standard library
+# to keep the supply chain minimal and auditable.
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

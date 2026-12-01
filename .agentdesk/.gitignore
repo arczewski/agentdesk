@@ -1,0 +1,4 @@
+# agentdesk: settings.json is meant to be shared; sessions/state/tmp are local
+sessions/
+state.json
+tmp/

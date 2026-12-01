@@ -1,0 +1,704 @@
+// Main application shell: layout, tabs, sidebar views, live events, shortcuts.
+
+import { icon as svgIcon } from './icons.js';
+import { h, api, S, app, toast, guard, clear, debounce, lsGet, lsSet, qs, basename, confirmDlg, errToast, ctxMenu } from './util.js';
+import { TermPanel } from './term.js';
+import { Explorer, SearchView, quickOpen, invalidateFiles, openFolderDialog } from './explorer.js';
+import { FileEditor } from './editor.js';
+import { DiffView } from './diff.js';
+import { GitPanel, BranchesView, CommitView, refreshGitStatus, worktreeDialog, addWorktreeDialog } from './git.js';
+import { ReviewPanel, HistoryPanel, SessionView, loadActiveSession, runAction, setActive } from './review.js';
+import { SettingsView } from './settings.js';
+import { SteeringPanel } from './steering.js';
+import { ACTIONS, actionFor, pretty } from './keys.js';
+
+let views = {};
+let currentView = lsGet('view', 'explorer');
+
+// ------------------------------------------------------------------ editor groups (split view)
+//
+// The editor area holds 1..4 groups laid out side by side ("row") or stacked
+// ("column"). Each group has its own tab bar. Tabs are records:
+//   { id, title, el, pane, tabEl, obj, onShow, beforeClose, reopen, group }
+// `id` identifies the content (e.g. "file:src/a.ts"); the same id may be open
+// in several groups. `reopen()` opens another copy in the focused group (used by split).
+
+const MAX_GROUPS = 4;
+const groups = [];
+let focused = null;
+let orientation = 'row';
+const editorsEl = () => document.getElementById('editors');
+const welcomeEl = h('div', { class: 'empty-state', id: 'welcome' });
+
+function allTabs() { return groups.flatMap(g => [...g.tabs.values()]); }
+function tabsById(id) { return allTabs().filter(t => t.id === id); }
+function activeRec() { return focused && focused.active; }
+
+function makeGroup() {
+  const g = { tabs: new Map(), active: null, size: 1 };
+  g.listEl = h('div', { class: 'etab-list' });
+  g.emptyEl = h('div', { class: 'egroup-empty' });
+  g.contentEl = h('div', { class: 'econtent' }, g.emptyEl);
+  g.closeBtn = h('button', { class: 'iconbtn', title: 'Close this group', onclick: (e) => { e.stopPropagation(); guard(() => closeGroup(g))(); } }, svgIcon('x', 15));
+  g.el = h('div', { class: 'egroup', onmousedown: () => focusGroup(g) },
+    h('div', { class: 'etabs' }, g.listEl,
+      h('div', { class: 'etab-actions' },
+        h('button', { class: 'iconbtn', title: 'Split right', onclick: (e) => { e.stopPropagation(); focusGroup(g); guard(() => splitActive('row'))(); } }, svgIcon('splitRight', 15)),
+        h('button', { class: 'iconbtn', title: 'Split down', onclick: (e) => { e.stopPropagation(); focusGroup(g); guard(() => splitActive('column'))(); } }, svgIcon('splitDown', 15)),
+        g.closeBtn)),
+    g.contentEl);
+  return g;
+}
+
+function layoutGroups() {
+  const root = editorsEl();
+  root.classList.toggle('column', orientation === 'column');
+  clear(root);
+  groups.forEach((g, i) => {
+    if (i > 0) root.append(groupSash(i));
+    g.el.style.flex = `${g.size} 1 0`;
+    g.closeBtn.style.display = groups.length > 1 ? '' : 'none';
+    root.append(g.el);
+    updateEmpty(g);
+  });
+  for (const g of groups) g.el.classList.toggle('focused', g === focused && groups.length > 1);
+}
+
+function groupSash(i) {
+  const sash = h('div', { class: `sash gsash ${orientation === 'row' ? 'sash-v' : 'sash-h'}` });
+  sash.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    const a = groups[i - 1], b = groups[i];
+    const ra = a.el.getBoundingClientRect(), rb = b.el.getBoundingClientRect();
+    const horizontal = orientation === 'row';
+    const start = horizontal ? ra.left : ra.top;
+    const total = horizontal ? ra.width + rb.width : ra.height + rb.height;
+    const sum = a.size + b.size;
+    sash.classList.add('drag');
+    const mm = (ev) => {
+      const pos = (horizontal ? ev.clientX : ev.clientY) - start;
+      const frac = Math.max(0.1, Math.min(0.9, pos / total));
+      a.size = sum * frac; b.size = sum * (1 - frac);
+      a.el.style.flex = `${a.size} 1 0`; b.el.style.flex = `${b.size} 1 0`;
+    };
+    const mu = () => { sash.classList.remove('drag'); document.removeEventListener('mousemove', mm); document.removeEventListener('mouseup', mu); persistTabs(); app.terms.refit(); };
+    document.addEventListener('mousemove', mm);
+    document.addEventListener('mouseup', mu);
+  });
+  return sash;
+}
+
+function updateEmpty(g) {
+  const empty = g.tabs.size === 0;
+  g.emptyEl.style.display = empty ? '' : 'none';
+  if (!empty) return;
+  clear(g.emptyEl);
+  if (groups.length === 1) g.emptyEl.append(welcomeEl);
+  else g.emptyEl.append(h('div', { class: 'empty-state' }, h('div', { class: 'muted' }, 'Empty group'),
+    h('div', { class: 'hint' }, 'Click here, then open a file (explorer, Go to file, search) to show it in this group.')));
+}
+
+function focusGroup(g) {
+  if (!g || focused === g) return;
+  focused = g;
+  for (const x of groups) x.el.classList.toggle('focused', x === g && groups.length > 1);
+}
+
+function addGroup(after) {
+  const g = makeGroup();
+  const i = after ? groups.indexOf(after) + 1 : groups.length;
+  g.size = after ? after.size / 2 : 1;
+  if (after) after.size = after.size / 2;
+  groups.splice(i, 0, g);
+  return g;
+}
+
+function removeGroup(g) {
+  const i = groups.indexOf(g);
+  if (i < 0 || groups.length === 1) return;
+  groups.splice(i, 1);
+  const neighbour = groups[Math.max(0, i - 1)];
+  neighbour.size += g.size;
+  if (focused === g) focused = neighbour;
+  layoutGroups();
+  persistTabs();
+  setTimeout(() => app.terms.refit(), 30);
+}
+
+function openTab({ id, title, icon, tooltip, el, obj, onShow, beforeClose, reopen }, group = focused) {
+  const existing = group.tabs.get(id);
+  if (existing) { activateTab(existing); return existing; }
+  const pane = h('div', { class: 'tabpane' }, el);
+  group.contentEl.appendChild(pane);
+  const t = { id, title, el, pane, obj, onShow, beforeClose, reopen, group };
+  t.tabEl = h('div', { class: 'tab', title: tooltip || title, onclick: () => activateTab(t), onauxclick: (e) => { if (e.button === 1) closeTabRec(t); },
+    oncontextmenu: (e) => { e.preventDefault(); tabMenu(e, t); } },
+  icon ? h('span', { class: 'tic' }, svgIcon(icon, 14)) : null, h('span', { class: 't' }, title),
+  h('button', { class: 'x', title: 'Close', onclick: (e) => { e.stopPropagation(); closeTabRec(t); } }, '×'));
+  group.listEl.appendChild(t.tabEl);
+  group.tabs.set(id, t);
+  activateTab(t);
+  persistTabs();
+  return t;
+}
+
+function activateTab(t) {
+  const g = t.group;
+  for (const v of g.tabs.values()) { v.pane.classList.toggle('active', v === t); v.tabEl.classList.toggle('active', v === t); }
+  g.active = t;
+  focusGroup(g);
+  updateEmpty(g);
+  t.tabEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  t.onShow && t.onShow();
+}
+
+async function closeTabRec(t, { removeEmptyGroup = true } = {}) {
+  if (t.beforeClose && !(await t.beforeClose())) return false;
+  const g = t.group;
+  t.pane.remove(); t.tabEl.remove();
+  g.tabs.delete(t.id);
+  if (g.active === t) {
+    g.active = null;
+    const last = [...g.tabs.values()].pop();
+    if (last) activateTab(last);
+  }
+  updateEmpty(g);
+  if (removeEmptyGroup && !g.tabs.size && groups.length > 1) removeGroup(g);
+  persistTabs();
+  return true;
+}
+
+/** Close every open copy of a tab id (e.g. after deleting a file). */
+async function closeTab(id) {
+  for (const t of tabsById(id)) await closeTabRec(t);
+}
+
+async function closeGroup(g) {
+  for (const t of [...g.tabs.values()]) if (!(await closeTabRec(t, { removeEmptyGroup: false }))) return;
+  if (groups.length > 1) removeGroup(g);
+}
+
+/** Split the focused group: open a copy of its active tab in a new group to the right/below. */
+async function splitActive(dir) {
+  if (groups.length >= MAX_GROUPS) { toast(`At most ${MAX_GROUPS} editor groups`, 'warn'); return; }
+  const src = focused;
+  const t = src.active;
+  if (groups.length === 1 || orientation !== dir) orientation = dir;
+  const g = addGroup(src);
+  layoutGroups();
+  focusGroup(g);
+  if (t) {
+    if (t.reopen) await t.reopen();
+    else moveTab(t, g);
+  }
+  persistTabs();
+  setTimeout(() => app.terms.refit(), 30);
+}
+
+function moveTab(t, target) {
+  if (!target || target === t.group) return;
+  const src = t.group;
+  if (target.tabs.has(t.id)) { closeTabRec(t); activateTab(target.tabs.get(t.id)); return; }
+  src.tabs.delete(t.id);
+  if (src.active === t) { src.active = null; const last = [...src.tabs.values()].pop(); if (last) activateTab(last); }
+  t.group = target;
+  target.tabs.set(t.id, t);
+  target.listEl.appendChild(t.tabEl);
+  target.contentEl.appendChild(t.pane);
+  activateTab(t);
+  updateEmpty(src);
+  if (!src.tabs.size && groups.length > 1) removeGroup(src);
+  persistTabs();
+}
+
+function moveToNextGroup(t = activeRec()) {
+  if (!t) return;
+  let i = groups.indexOf(t.group) + 1;
+  if (i >= groups.length) {
+    if (groups.length >= MAX_GROUPS) i = 0;
+    else { addGroup(t.group); layoutGroups(); }
+  }
+  moveTab(t, groups[i]);
+}
+
+function tabMenu(e, t) {
+  const others = [...t.group.tabs.values()].filter(x => x !== t);
+  ctxMenu(e.clientX, e.clientY, [
+    { label: 'Close', action: () => closeTabRec(t) },
+    others.length ? { label: 'Close others', action: async () => { for (const x of others) if (!(await closeTabRec(x))) return; } } : null,
+    '-',
+    { label: 'Split right', action: () => { activateTab(t); return splitActive('row'); } },
+    { label: 'Split down', action: () => { activateTab(t); return splitActive('column'); } },
+    { label: groups.length > 1 ? 'Move to next group' : 'Move to new group', action: () => moveToNextGroup(t) },
+    groups.length > 1 ? { label: `Switch layout to ${orientation === 'row' ? 'stacked' : 'side by side'}`, action: () => { orientation = orientation === 'row' ? 'column' : 'row'; layoutGroups(); persistTabs(); } } : null,
+    t.obj instanceof FileEditor ? '-' : null,
+    t.obj instanceof FileEditor ? { label: 'Copy path', action: () => navigator.clipboard.writeText(t.obj.path) } : null,
+  ]);
+}
+
+function persistTabs() {
+  if (!S.state) return;
+  lsSet(`layout:${S.state.home}`, {
+    orientation,
+    focused: groups.indexOf(focused),
+    groups: groups.map(g => ({
+      size: g.size,
+      files: [...g.tabs.values()].filter(t => t.obj instanceof FileEditor).map(t => t.obj.path),
+      active: g.active && g.active.obj instanceof FileEditor ? g.active.obj.path : null,
+    })),
+  });
+}
+
+async function restoreLayout() {
+  let saved = lsGet(`layout:${S.state.home}`, null);
+  if (!saved) saved = { orientation: 'row', groups: [{ size: 1, files: lsGet(`tabs:${S.state.home}`, []) }] };
+  orientation = saved.orientation === 'column' ? 'column' : 'row';
+  const specs = (saved.groups || []).filter((x, i) => i === 0 || (x.files || []).length).slice(0, MAX_GROUPS);
+  for (let i = 1; i < specs.length; i++) addGroup();
+  specs.forEach((spec, i) => { groups[i].size = spec.size || 1; });
+  layoutGroups();
+  for (let i = 0; i < specs.length; i++) {
+    focusGroup(groups[i]);
+    for (const p of specs[i].files || []) await app.openFile(p).catch(() => {});
+    const act = specs[i].active && groups[i].tabs.get(`file:${specs[i].active}`);
+    if (act) activateTab(act);
+  }
+  // drop groups whose files no longer exist
+  for (const g of [...groups]) if (!g.tabs.size && groups.length > 1) removeGroup(g);
+  focusGroup(groups[Math.min(Math.max(0, saved.focused || 0), groups.length - 1)]);
+}
+
+app.closeTab = closeTab;
+app.markTabDirty = (obj, d) => { for (const t of allTabs()) if (t.obj === obj) t.tabEl.classList.toggle('dirty', d); };
+// views of the same file in different groups stay in sync
+app.onFileEdited = (path, editor) => {
+  for (const t of tabsById(`file:${path}`)) if (t.obj !== editor) t.obj.syncFrom(editor);
+};
+app.onFileSaved = (path, editor) => {
+  for (const t of tabsById(`file:${path}`)) if (t.obj !== editor) t.obj.syncFrom(editor);
+};
+app.splitEditor = (dir) => splitActive(dir === 'down' ? 'column' : 'row');
+
+app.openFile = async (path, line, endLine) => {
+  const id = `file:${path}`;
+  const here = focused.tabs.get(id);
+  if (here) {
+    activateTab(here);
+    if (line) here.obj.goto(line, endLine);
+    return;
+  }
+  const ed = new FileEditor(path);
+  const t = openTab({
+    id, title: basename(path), tooltip: path, icon: 'file', el: ed.el, obj: ed,
+    onShow: () => { ed.checkDisk(); setTimeout(() => { ed.syncScroll(); ed.scheduleRender && ed.scheduleRender(); }, 0); },
+    beforeClose: async () => !ed.dirty || tabsById(id).length > 1 || confirmDlg('Unsaved changes', `${path} has unsaved changes. Close and discard them?`, { okLabel: 'Discard', danger: true }),
+    reopen: () => app.openFile(path, ed.currentLines ? ed.currentLines()[0] : 0),
+  });
+  try {
+    await ed.load(line, endLine);
+    const other = tabsById(id).find(x => x.obj !== ed);
+    if (other) ed.syncFrom(other.obj); // show unsaved edits from another view
+  } catch (e) { errToast(e); closeTabRec(t); }
+};
+
+app.openDiff = async (opts = {}) => {
+  let { mode = 'auto', path = '', base = '', untracked = false, title } = opts;
+  if (mode === 'auto') {
+    const f = (S.git?.files || []).find(x => x.path === path);
+    if (f && f.work === '?') { mode = 'working'; untracked = true; }
+    else mode = 'head';
+  }
+  const id = `diff:${mode}:${base}:${path}:${untracked ? 1 : 0}`;
+  const here = focused.tabs.get(id);
+  if (here) { activateTab(here); here.obj.refresh().catch(errToast); return; }
+  const labels = { working: 'working tree', staged: 'staged', head: 'vs HEAD', base: `vs ${base}`, range: base };
+  const dv = new DiffView({
+    title: title || `${path || 'All changes'} — ${labels[mode] || mode}`,
+    commentable: mode !== 'range',
+    load: async () => (await api(`/api/git/diff?${qs({ mode, path, base, untracked: untracked ? 1 : 0, context: 3 })}`)).diff,
+  });
+  openTab({ id, title: `Δ ${path ? basename(path) : (title || 'changes')}`, tooltip: title || path, el: dv.el, obj: dv, onShow: () => {},
+    reopen: () => app.openDiff({ mode, path, base, untracked, title }) });
+  dv.refresh().catch(errToast);
+};
+
+app.openSession = (sid) => {
+  const id = `session:${sid}`;
+  const here = focused.tabs.get(id);
+  if (here) { activateTab(here); here.obj.refresh().catch(errToast); return; }
+  const v = new SessionView(sid);
+  const t = openTab({ id, title: 'Session', icon: 'history', el: v.el, obj: v, reopen: () => app.openSession(sid) });
+  v.refresh().then(() => { if (v.s) t.tabEl.querySelector('.t').textContent = v.s.title; }).catch(errToast);
+};
+
+app.openCommit = (hash, subject) => {
+  const id = `commit:${hash}`;
+  const here = focused.tabs.get(id);
+  if (here) { activateTab(here); return; }
+  const v = new CommitView(hash);
+  openTab({ id, title: hash.slice(0, 8), tooltip: subject, icon: 'commit', el: v.el, obj: v, reopen: () => app.openCommit(hash, subject) });
+  v.refresh().catch(errToast);
+};
+
+app.openBranches = () => {
+  const id = 'branches';
+  const here = focused.tabs.get(id);
+  if (here) { activateTab(here); here.obj.refresh().catch(errToast); return; }
+  const v = new BranchesView();
+  openTab({ id, title: 'Branches & graph', icon: 'branch', el: v.el, obj: v, reopen: () => app.openBranches() });
+  v.refresh().catch(errToast);
+};
+
+app.openSettings = () => {
+  const id = 'settings';
+  const any = tabsById(id)[0];
+  if (any) { activateTab(any); return; }
+  const v = new SettingsView();
+  openTab({ id, title: 'Settings', icon: 'settings', el: v.el, obj: v,
+    beforeClose: async () => !v.dirty || confirmDlg('Unsaved settings', 'Discard unsaved settings changes?', { danger: true, okLabel: 'Discard' }) });
+  v.refresh().catch(errToast);
+};
+
+app.reloadOpenFiles = async () => {
+  for (const t of allTabs()) {
+    if (t.obj instanceof FileEditor) {
+      try { await t.obj.reload(false); } catch { closeTabRec(t); }
+    } else if (t.obj instanceof DiffView || t.obj instanceof BranchesView) {
+      t.obj.refresh().catch(() => {});
+    }
+  }
+};
+
+// ------------------------------------------------------------------ sidebar views
+
+function buildActivity() {
+  const bar = document.getElementById('activity');
+  const items = [
+    ['explorer', 'files', 'Explorer (files)'],
+    ['search', 'search', 'Search in files (Ctrl/Cmd+Shift+F)'],
+    ['git', 'branch', 'Source control'],
+    ['review', 'review', 'Review session & comments'],
+    ['history', 'history', 'Sessions history & adapt'],
+    ['steering', 'compass', 'Steering & prompts'],
+  ];
+  for (const [k, ic, t] of items) {
+    bar.append(h('button', { 'data-view': k, title: t, onclick: () => app.showView(k, true) }, svgIcon(ic, 20), h('span', { class: 'count', style: { display: 'none' } })));
+  }
+  bar.append(h('div', { class: 'spacer' }), h('button', { title: 'Settings', onclick: () => app.openSettings() }, svgIcon('settings', 20)));
+}
+
+app.showView = (k, toggle = false) => {
+  const side = document.getElementById('sidebar');
+  if (toggle && k === currentView && !side.classList.contains('hidden')) {
+    side.classList.add('hidden');
+    document.getElementById('sash-side').style.display = 'none';
+    updateActivity();
+    setTimeout(() => app.terms.refit(), 50);
+    return;
+  }
+  side.classList.remove('hidden');
+  document.getElementById('sash-side').style.display = '';
+  currentView = k;
+  lsSet('view', k);
+  clear(side).append(views[k].el);
+  updateActivity();
+  if (k === 'explorer') views.explorer.render().catch(errToast);
+  if (k === 'git') views.git.render();
+  if (k === 'review') views.review.render().catch(errToast);
+  if (k === 'history') views.history.render().catch(errToast);
+  if (k === 'steering') views.steering.render().catch(errToast);
+  if (k === 'search') views.search.focus();
+  setTimeout(() => app.terms.refit(), 50);
+};
+
+function updateActivity() {
+  const hidden = document.getElementById('sidebar').classList.contains('hidden');
+  document.querySelectorAll('#activity button[data-view]').forEach(b => b.classList.toggle('active', !hidden && b.dataset.view === currentView));
+  const setCount = (v, n) => {
+    const c = document.querySelector(`#activity button[data-view="${v}"] .count`);
+    if (c) { c.textContent = n > 99 ? '99+' : String(n); c.style.display = n ? '' : 'none'; }
+  };
+  setCount('git', (S.git?.files || []).length);
+  setCount('review', (S.session?.comments || []).filter(c => c.status === 'open' || c.status === 'pending').length);
+}
+
+// ------------------------------------------------------------------ top bar & status bar
+
+function renderTopbar() {
+  const tb = clear(document.getElementById('topbar'));
+  const st = S.state;
+  const wt = h('select', { title: 'Worktree', onchange: guard(async (e) => {
+    const v = e.target.value;
+    e.target.value = st.root;
+    if (v === '__new') return addWorktreeDialog();
+    if (v === '__manage') return worktreeDialog();
+    if (v !== st.root) await app.switchWorktree(v);
+  }) });
+  for (const w of st.worktrees || []) {
+    wt.append(h('option', { value: w.path, selected: w.path === st.root }, `${w.branch || (w.detached ? 'detached ' + w.head : '?')} — ${basename(w.path)}`));
+  }
+  if (!(st.worktrees || []).length) wt.append(h('option', { value: st.root }, basename(st.root)));
+  if (st.isRepo) wt.append(h('option', { value: '__new' }, 'New worktree…'), h('option', { value: '__manage' }, 'Manage worktrees…'));
+  const s = S.session;
+  tb.append(
+    h('span', { class: 'brand' }, 'agentdesk'),
+    h('span', { class: 'proj', title: `${st.home}\nClick to open another folder (Ctrl/Cmd+O)`, onclick: () => openFolderDialog().catch(errToast) }, svgIcon('folder', 14), st.homeName, svgIcon('chevronDown', 12)),
+    st.isRepo ? wt : null,
+    h('span', { class: `session-pill ${s ? '' : 'none'}`, title: 'Active session — click to open', onclick: () => app.showView('review') },
+      svgIcon(s ? 'review' : 'dot', 13), s ? `${s.kind}: ${s.title}` : 'no active session'),
+    h('span', { class: 'grow' }),
+    h('button', { class: 'btn review', title: 'Run the review agent with your comments', onclick: guard(() => runAction('review')) }, svgIcon('play', 14), 'Review'),
+    h('button', { class: 'btn fix', title: 'Ask the agent to fix open comments / accepted findings', onclick: guard(() => runAction('fix')) }, svgIcon('pencil', 14), 'Fix'),
+    h('button', { class: 'btn impl', title: 'Start an implementation session', onclick: guard(() => runAction('implement')) }, svgIcon('zap', 14), 'Implement'),
+    h('button', { class: 'btn adapt', title: 'Suggest steering improvements from the last sessions', onclick: guard(() => runAction('adapt')) }, svgIcon('sparkles', 14), 'Adapt'),
+    h('button', { class: 'iconbtn', title: 'Settings', onclick: () => app.openSettings() }, svgIcon('settings', 18)));
+}
+
+app.updateStatusbar = () => {
+  const sb = clear(document.getElementById('statusbar'));
+  const g = S.git;
+  const running = app.terms ? app.terms.runningCount() : 0;
+  sb.append(
+    g?.isRepo ? h('span', { class: 'it', onclick: () => app.showView('git') }, svgIcon('branch', 13), `${g.branch}${g.state ? ` (${g.state})` : ''}`, g.upstream ? `  ↑${g.ahead} ↓${g.behind}` : '') : null,
+    g?.isRepo ? h('span', { class: 'it', onclick: () => app.showView('git') }, svgIcon('diff', 13), `${(g.files || []).length} changed`) : null,
+    S.session ? h('span', { class: 'it', onclick: () => app.showView('review') }, svgIcon('review', 13), `${S.session.title} · ${(S.session.comments || []).filter(c => c.status === 'open' || c.status === 'pending').length} open`) : null,
+    h('span', { class: 'it', onclick: () => app.toggleBottom() }, svgIcon('terminal', 13), `${running} running`),
+    h('span', { class: 'grow' }),
+    h('span', { class: 'it', title: S.state.root }, S.state.root),
+    h('span', { class: 'it', onclick: () => quickOpen() }, 'Ctrl/⌘+P files · Ctrl+` terminal'));
+};
+
+// ------------------------------------------------------------------ refreshers
+
+const refreshGitNow = async (force = false) => {
+  const before = JSON.stringify(S.git);
+  await refreshGitStatus();
+  const changed = force || before !== JSON.stringify(S.git);
+  if (S.state && S.git?.branch && S.git.branch !== S.state.branch) { S.state.branch = S.git.branch; renderTopbar(); }
+  if (!changed) return;
+  if (currentView === 'git' && !document.getElementById('sidebar').classList.contains('hidden')) views.git.render();
+  if (currentView === 'explorer') views.explorer.render().catch(() => {});
+  updateActivity();
+  app.updateStatusbar();
+};
+app.refreshGit = debounce(() => refreshGitNow().catch(() => {}), 150);
+
+app.onSessionChanged = () => {
+  renderTopbar();
+  updateActivity();
+  app.updateStatusbar();
+  if (currentView === 'review') views.review.render().catch(() => {});
+  if (currentView === 'history') views.history.render().catch(() => {});
+  for (const t of allTabs()) if (t.obj && t.obj.onSession) t.obj.onSession();
+};
+
+app.reloadState = async () => {
+  S.state = await api('/api/state');
+  renderTopbar();
+  app.updateStatusbar();
+};
+
+app.switchWorktree = async (path) => {
+  const dirty = allTabs().filter(t => t.obj instanceof FileEditor && t.obj.dirty);
+  if (dirty.length && !await confirmDlg('Unsaved changes', `${dirty.length} file(s) have unsaved changes that will be lost when switching worktrees. Continue?`, { danger: true, okLabel: 'Switch anyway' })) return;
+  S.state = await api('/api/worktree/switch', { path });
+  invalidateFiles();
+  views.explorer.resetForRoot();
+  renderTopbar();
+  await refreshGitNow(true);
+  await app.reloadOpenFiles();
+  if (currentView === 'review') views.review.render().catch(() => {});
+  toast(`Switched to worktree ${S.state.branch} (${S.state.root})`, 'ok');
+};
+
+app.hasUnsaved = () => allTabs().some(t => t.obj instanceof FileEditor && t.obj.dirty) || !!views.steering?.dirty;
+app.openFolder = () => openFolderDialog().catch(errToast);
+
+app.applyUiSettings = () => {
+  for (const t of allTabs()) if (t.obj instanceof FileEditor) t.obj.applySettings();
+  if (S.state) welcome();
+  const fs = Number(S.settings?.merged?.editorFontSize) || 13;
+  document.documentElement.style.setProperty('--ed-font', `${fs}px`);
+  document.documentElement.style.setProperty('--ed-lh', `${Math.round(fs * 1.45)}px`);
+};
+
+// ------------------------------------------------------------------ events
+
+function connectEvents() {
+  const es = new EventSource('/api/events');
+  const onFs = debounce(() => { invalidateFiles(); if (currentView === 'explorer') views.explorer.render().catch(() => {}); }, 300);
+  const onSession = debounce(async (ids) => {
+    await loadActiveSession();
+    app.onSessionChanged();
+    for (const id of ids) for (const t of tabsById(`session:${id}`)) t.obj.refresh().catch(() => {});
+  }, 120);
+  const sessionIds = new Set();
+  es.onmessage = (m) => {
+    let ev;
+    try { ev = JSON.parse(m.data); } catch { return; }
+    switch (ev.type) {
+      case 'term-out': app.terms.output(ev); break;
+      case 'term-exit': app.terms.exited(ev); app.refreshGit(); break;
+      case 'term-new': app.terms.add(ev.term, false); break;
+      case 'term-closed': app.terms.removeLocal(ev.id); break;
+      case 'session': sessionIds.add(ev.id); onSession([...sessionIds]); setTimeout(() => sessionIds.clear(), 200); break;
+      case 'git': app.refreshGit(); break;
+      case 'fs': onFs(); app.refreshGit(); break;
+      case 'settings':
+        api('/api/settings').then(s => { S.settings = s; app.applyUiSettings(); }).catch(() => {});
+        if (currentView === 'steering' && !views.steering.dirty) views.steering.render().catch(() => {});
+        break;
+      case 'root': app.reloadState().then(() => app.refreshGit()); break;
+      case 'project': if (ev.home !== S.state.home) location.reload(); break;
+    }
+  };
+  es.onerror = () => {
+    document.getElementById('statusbar').classList.add('offline');
+  };
+  es.onopen = () => {
+    document.getElementById('statusbar').classList.remove('offline');
+    // re-sync terminals that may have produced output while disconnected
+    for (const [id, it] of app.terms.items) {
+      api(`/api/term/buffer?id=${encodeURIComponent(id)}`).then(b => { if (b.end > it.end) { it.end = 0; } }).catch(() => {});
+    }
+  };
+}
+
+// ------------------------------------------------------------------ layout helpers
+
+app.toggleBottom = (show) => {
+  const b = document.getElementById('bottom');
+  const sash = document.getElementById('sash-bottom');
+  const vis = show === undefined ? b.classList.contains('hidden') : show;
+  b.classList.toggle('hidden', !vis);
+  sash.style.display = vis ? '' : 'none';
+  lsSet('bottomVisible', vis);
+  if (vis) setTimeout(() => app.terms.refit(), 30);
+};
+
+function sashes() {
+  const side = document.getElementById('sidebar');
+  const bottom = document.getElementById('bottom');
+  side.style.width = lsGet('sideW', 300) + 'px';
+  bottom.style.height = lsGet('bottomH', 300) + 'px';
+  const drag = (sash, onMove, onEnd) => sash.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    sash.classList.add('drag');
+    const mm = (ev) => onMove(ev);
+    const mu = () => { sash.classList.remove('drag'); document.removeEventListener('mousemove', mm); document.removeEventListener('mouseup', mu); onEnd(); };
+    document.addEventListener('mousemove', mm);
+    document.addEventListener('mouseup', mu);
+  });
+  drag(document.getElementById('sash-side'), (e) => {
+    const w = Math.max(180, Math.min(innerWidth - 300, e.clientX - side.getBoundingClientRect().left));
+    side.style.width = w + 'px';
+  }, () => { lsSet('sideW', parseInt(side.style.width, 10)); app.terms.refit(); });
+  drag(document.getElementById('sash-bottom'), (e) => {
+    const r = document.getElementById('center').getBoundingClientRect();
+    const hgt = Math.max(60, Math.min(r.height - 80, r.bottom - e.clientY));
+    bottom.style.height = hgt + 'px';
+    app.terms.refit();
+  }, () => { lsSet('bottomH', parseInt(bottom.style.height, 10)); app.terms.refit(); });
+}
+
+function welcome() {
+  const w = clear(welcomeEl);
+  const mac = navigator.platform.toLowerCase().includes('mac');
+  const m = mac ? '⌘' : 'Ctrl';
+  w.append(h('h2', null, `agentdesk · ${S.state.homeName}`),
+    h('div', null, 'Prompt agents, review their work, keep the history.'),
+    h('div', { class: 'row', style: { marginTop: '8px' } },
+      h('button', { class: 'btn primary', onclick: guard(() => runAction('review')) }, svgIcon('play', 14), 'Start a review'),
+      h('button', { class: 'btn', onclick: guard(() => runAction('implement')) }, svgIcon('zap', 14), 'Implement something'),
+      h('button', { class: 'btn', onclick: () => app.openSettings() }, svgIcon('settings', 14), 'Configure agent'),
+      h('button', { class: 'btn', onclick: () => openFolderDialog().catch(errToast) }, svgIcon('folder', 14), 'Open folder…')),
+    h('table', { style: { marginTop: '16px' } },
+      [...['quickOpen', 'searchText', 'openFolder', 'toggleTerminal', 'newAgentTerminal', 'save', 'commentLine']
+        .map(a => [pretty(S.settings?.merged?.shortcuts?.[a]), ACTIONS[a]]).filter(([k]) => k),
+      ['click line number', 'Add review comment (files & diffs)'], ['Esc in editor', 'Vim normal mode (dd, y$, p, V + ↑/↓)']]
+        .map(([k, v]) => h('tr', null, h('td', null, h('span', { class: 'kbd' }, k)), h('td', { style: { textAlign: 'left' } }, v)))));
+}
+
+const activeEditor = () => { const t = activeRec(); return t && t.obj instanceof FileEditor ? t.obj : null; };
+const SHORTCUT_HANDLERS = {
+  quickOpen: () => quickOpen(),
+  searchText: () => app.showView('search'),
+  openFolder: () => openFolderDialog(),
+  toggleTerminal: () => { app.toggleBottom(); if (!app.terms.items.size && !document.getElementById('bottom').classList.contains('hidden')) return app.terms.newShell(); },
+  newTerminal: () => app.terms.newShell(),
+  newAgentTerminal: () => app.terms.newAgent(),
+  save: () => activeEditor()?.save(),
+  gotoLine: () => activeEditor()?.gotoPrompt(),
+  commentLine: () => activeEditor()?.commentSelection(),
+  closeTab: () => activeRec() && closeTabRec(activeRec()),
+  splitRight: () => splitActive('row'),
+  splitDown: () => splitActive('column'),
+  closeGroup: () => focused && closeGroup(focused),
+  moveTabToNextGroup: () => moveToNextGroup(),
+  focusGroup1: () => groups[0] && (groups[0].active ? activateTab(groups[0].active) : focusGroup(groups[0])),
+  focusGroup2: () => groups[1] && (groups[1].active ? activateTab(groups[1].active) : focusGroup(groups[1])),
+  focusGroup3: () => groups[2] && (groups[2].active ? activateTab(groups[2].active) : focusGroup(groups[2])),
+  focusGroup4: () => groups[3] && (groups[3].active ? activateTab(groups[3].active) : focusGroup(groups[3])),
+  toggleSidebar: () => app.showView(currentView, true),
+  settings: () => app.openSettings(),
+  review: () => runAction('review'),
+  fix: () => runAction('fix'),
+  implement: () => runAction('implement'),
+};
+
+function shortcuts() {
+  document.addEventListener('keydown', (e) => {
+    if (e.defaultPrevented || e.repeat) return;
+    if (document.querySelector('#modal-root .backdrop')) return; // dialogs handle their own keys
+    if (e.target && e.target.closest && e.target.closest('.shortcut-input')) return; // recording a shortcut
+    const action = actionFor(e, S.settings?.merged?.shortcuts);
+    if (!action || !SHORTCUT_HANDLERS[action]) return;
+    e.preventDefault();
+    guard(SHORTCUT_HANDLERS[action])();
+  });
+  window.addEventListener('beforeunload', (e) => {
+    if (app.hasUnsaved()) { e.preventDefault(); e.returnValue = ''; }
+  });
+  window.addEventListener('focus', () => {
+    app.refreshGit();
+    for (const g of groups) if (g.active && g.active.obj instanceof FileEditor) g.active.obj.checkDisk();
+  });
+}
+
+// ------------------------------------------------------------------ boot
+
+async function main() {
+  try {
+    [S.state, S.settings] = await Promise.all([api('/api/state'), api('/api/settings')]);
+  } catch (e) {
+    document.body.textContent = `agentdesk: ${e.message}. Re-open the URL printed in the console.`;
+    return;
+  }
+  document.title = `${S.state.homeName} — agentdesk`;
+  S.activeId = S.state.activeSession || '';
+  app.applyUiSettings();
+  await Promise.all([loadActiveSession(), refreshGitStatus()]);
+  focused = addGroup();
+  layoutGroups();
+  app.terms = new TermPanel();
+  views = { explorer: new Explorer(), search: new SearchView(), git: new GitPanel(), review: new ReviewPanel(), history: new HistoryPanel(), steering: new SteeringPanel() };
+  buildActivity();
+  renderTopbar();
+  sashes();
+  welcome();
+  shortcuts();
+  app.toggleBottom(lsGet('bottomVisible', true));
+  app.showView(views[currentView] ? currentView : 'explorer');
+  app.updateStatusbar();
+  connectEvents();
+  await app.terms.load();
+  await restoreLayout();
+  // background polling: git status + open file changes made by agents
+  setInterval(() => {
+    if (document.visibilityState !== 'visible') return;
+    app.refreshGit();
+    for (const g of groups) if (g.active && g.active.obj instanceof FileEditor) g.active.obj.checkDisk();
+  }, 4000);
+}
+
+main();
