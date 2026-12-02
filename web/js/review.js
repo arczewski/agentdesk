@@ -84,22 +84,28 @@ export function renderComment(c, { onLoc } = {}) {
     if (t !== null && t.trim() && t !== c.text) await updateComment(c, { text: t });
   };
   const reply = async () => {
-    const t = await promptDlg('Reply', 'Your reply is included in the next prompt', '', { multiline: true, okLabel: 'Reply' });
-    if (t && t.trim()) await updateComment(c, { reply: t });
+    const t = await promptDlg(c.author === 'agent' ? 'Note for the agent' : 'Reply', 'Sent to the agent with this comment in the next rounds (e.g. why it was rejected)', '', { multiline: true, okLabel: 'Add', placeholder: 'e.g. Intended: the caller already validates this.' });
+    if (t && t.trim()) await updateComment(c, { reply: t.trim() });
+  };
+  const reject = async () => {
+    const t = await promptDlg('Reject finding', 'Why? Optional. The agent sees it in the next rounds and will not raise this again.', '', { multiline: true, okLabel: 'Reject', placeholder: 'e.g. Intended behaviour / covered by tests in …' });
+    if (t === null) return;
+    await updateComment(c, t.trim() ? { status: 'rejected', reply: t.trim() } : { status: 'rejected' });
   };
   if (c.author === 'agent') {
     if (c.status === 'pending') {
-      acts.push(btn([icon('check', 13), 'Accept'], () => updateComment(c, { status: 'accepted' })), btn([icon('x', 13), 'Reject'], () => updateComment(c, { status: 'rejected' })), btn('Edit', edit));
+      acts.push(btn([icon('check', 13), 'Accept'], () => updateComment(c, { status: 'accepted' })), btn([icon('x', 13), 'Reject…'], reject), btn('Edit', edit));
     } else if (c.status === 'accepted' || c.status === 'rejected') {
       acts.push(btn('Undo', () => updateComment(c, { status: 'pending' })));
       if (c.status === 'accepted') acts.push(btn('Mark resolved', () => updateComment(c, { status: 'resolved' })));
     } else {
       acts.push(btn('Reopen', () => updateComment(c, { status: 'pending' })));
     }
-    acts.push(btn('Reply', reply));
+    acts.push(btn(c.status === 'rejected' ? 'Add reason' : 'Add note', reply));
   } else {
     if (c.status === 'open') acts.push(btn('Resolve', () => updateComment(c, { status: 'resolved' })), btn('Edit', edit));
     else acts.push(btn('Reopen', () => updateComment(c, { status: 'open' })));
+    if ((c.replies || []).some(r => r.author === 'agent')) acts.push(btn('Reply', reply));
     acts.push(btn('Delete', async () => {
       if (await confirmDlg('Delete comment', 'Delete this comment? (The deletion is kept in the session history.)', { okLabel: 'Delete', danger: true }))
         await api('/api/comment/delete', { sessionId: S.session.id, id: c.id });

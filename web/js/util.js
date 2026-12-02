@@ -161,7 +161,7 @@ export function confirmDlg(title, message, { okLabel = 'OK', danger = false } = 
 export function promptDlg(title, label, value = '', { multiline = false, placeholder = '', okLabel = 'OK', hint } = {}) {
   return new Promise(res => {
     const inp = multiline
-      ? h('textarea', { rows: 8, value, placeholder, autofocus: true })
+      ? h('textarea', { rows: 8, value, placeholder, autofocus: true, onkeydown: (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); ok(); } } })
       : h('input', { type: 'text', value, placeholder, autofocus: true, onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); ok(); } } });
     let done = false;
     const ok = () => { done = true; res(inp.value); m.close(); };

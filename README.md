@@ -184,7 +184,7 @@ Everything is editable in the Settings tab (or as raw JSON).
 | `$RESPONSE_FILE` | prompts, commands | Where the agent writes its JSON answer |
 | `$<NAME>_PROMPT` | prompts, commands, hooks | A named prompt, e.g. `$SECURITY_PROMPT`, `$REVIEW_PROMPT` (expanded, without steering) |
 | `$COMPARE`, `$COMPARE_FROM`, `$COMPARE_TO` | prompts, commands | What the session compares (block with git command + changed files), and its two sides |
-| `$COMMENTS`, `$HISTORY`, `$DETAILS` | prompt templates | Comments for this action, previous rounds, implementation details |
+| `$COMMENTS`, `$HISTORY`, `$DETAILS` | prompt templates | Comments for this action; earlier comments with their status and your replies (e.g. why a finding was rejected — not the agents' earlier output); implementation details |
 | `$SESSIONS`, `$CURRENT_STEERING` | adapt prompt | Recent session summaries, current steering |
 | `$PROJECT_DIR`, `$BRANCH`, `$BASE`, `$SESSION_ID`, `$SESSION_DIR`, `$CONTEXT` | everywhere | Context (also exported as `AD_*` env vars) |
 | `$COMMIT_MESSAGE`, `$PUSH_MODE`, `$MERGE_REF`, `$ONTO` | matching hooks | Hook context |

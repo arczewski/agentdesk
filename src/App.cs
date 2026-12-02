@@ -262,7 +262,7 @@ public sealed class App
         vars["CONTEXT"] = action;
         vars["DETAILS"] = details;
         var commentsText = Prompt.FormatComments(root, comments, action);
-        var historyText = Prompt.FormatHistory(Store, session, max);
+        var historyText = Prompt.FormatHistory(session, max, comments.Select(c => c.S("id")).ToHashSet());
         vars["COMMENTS"] = commentsText;
         vars["HISTORY"] = historyText;
         if (action == "adapt")

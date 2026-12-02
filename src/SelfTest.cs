@@ -30,6 +30,7 @@ public static class SelfTest
             ("time format", Time),
             ("settings merge + legacy migration", Merge),
             ("prompt snippet", Snippet),
+            ("prompt history: comments + replies only", History),
             ("pty echo + exit code", PtyEcho),
         };
         foreach (var (name, body) in tests)
@@ -178,6 +179,23 @@ public static class SelfTest
     static void Snippet()
     {
         Eq(Prompt.SnippetFromText("a\nb\nc\nd\ne\n", 3, 3), "     1 | a\n     2 | b\n>    3 | c\n     4 | d\n     5 | e\n", "snippet with marker");
+    }
+
+    static void History()
+    {
+        var session = JsonNode.Parse("""
+            {"id":"s","rounds":[{"n":1,"action":"review","response":{"summary":"OLD AGENT OUTPUT"}}],
+             "comments":[
+               {"id":"a1","author":"agent","file":"x.cs","line":3,"status":"rejected","text":"🤖 null check\n\n---\n🤖 AI Reviewed",
+                "replies":[{"author":"user","text":"caller validates"}]},
+               {"id":"u1","author":"user","file":"y.cs","line":1,"status":"open","text":"open one"},
+               {"id":"a2","author":"agent","file":"z.cs","line":9,"status":"accepted","text":"fix it"}]}
+            """)!;
+        var h = Prompt.FormatHistory(session, 10000, new HashSet<string> { "a2" });
+        True(!h.Contains("OLD AGENT OUTPUT"), "no earlier agent output");
+        True(h.Contains("REJECTED") && h.Contains("↳ human: caller validates"), "rejection with reason");
+        True(!h.Contains("open one") && !h.Contains("fix it"), "open/excluded comments left to $COMMENTS");
+        True(h.Contains("    🤖 AI Reviewed"), "multi-line text indented");
     }
 
     static void PtyEcho()

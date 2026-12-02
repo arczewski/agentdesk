@@ -208,7 +208,8 @@ public static class Prompt
                 s.Append("```\n");
             }
             s.Append(c.S("text").Trim()).Append('\n');
-            foreach (var r in c["replies"].Items()) s.Append($"  ↳ {r.S("author")}: {r.S("text")}\n");
+            foreach (var r in c["replies"].Items())
+                s.Append($"  ↳ {(r.S("author") == "user" ? "human" : r.S("author"))}{(r.S("status").Length > 0 ? $" ({r.S("status")})" : "")}: {r.S("text").Trim()}\n");
         }
         return s.ToString();
     }
@@ -230,41 +231,36 @@ public static class Prompt
         return "(terminal output, cleaned)\n" + Util.Tail(Util.CleanTerminalText(log), max);
     }
 
-    public static string FormatHistory(Store store, JsonNode session, int max)
+    /// $HISTORY: earlier comments and findings of this session with their status and replies — not the agents'
+    /// earlier output (a follow-up round re-reads the code; the triage outcome is what it needs). `exclude`: ids already in $COMMENTS.
+    public static string FormatHistory(JsonNode session, int max, ISet<string>? exclude = null)
     {
-        var rounds = session["rounds"].Items().ToList();
-        if (rounds.Count == 0) return "";
-        var sid = session.S("id");
-        var per = Math.Max(max / Math.Max(rounds.Count, 1), 800);
-        var s = new StringBuilder("## History of this session (previous rounds)\n");
-        foreach (var r in rounds)
+        var prev = session["comments"].Items()
+            .Where(c => !(exclude?.Contains(c.S("id")) ?? false) && (c.S("status") != "open" || c.S("author") == "agent"))
+            .ToList();
+        if (prev.Count == 0) return "";
+        static string Indent(string t) => t.Trim().Replace("\r\n", "\n").Replace("\n", "\n    ");
+        var s = new StringBuilder("## Earlier comments in this session and how the human triaged them\n");
+        foreach (var c in prev)
         {
-            var exit = r["exitCode"].IsNull() ? "still running" : r.L("exitCode").ToString();
-            s.Append($"\n### Round {r.L("n")} — {r.S("action")} ({r.S("started")}; exit code {exit})\n");
-            if (r.S("details").Length > 0) s.Append($"Task details: {r.S("details")}\n");
-            if (r["compare"].S("from").Length > 0)
+            var st = c.S("status");
+            var reasoned = c["replies"].Items().Any(r => r.S("author") == "user");
+            var note = (c.S("author"), st) switch
             {
-                var c = r["compare"];
-                s.Append($"Compared: {CompareLabel(c.S("from"), c.S("to"), c.L("dots") == 2 ? 2 : 3)}\n");
-            }
-            s.Append("Agent response:\n").Append(RoundResponse(store, sid, r!, per)).Append('\n');
-        }
-        var prev = session["comments"].Items().Where(c => c.S("status") != "open" || c.S("author") == "agent").ToList();
-        if (prev.Count > 0)
-        {
-            s.Append("\n### Status of earlier comments and findings\n");
-            foreach (var c in prev)
+                ("agent", "rejected") => reasoned
+                    ? " — REJECTED by the human (reason in the reply below): do not raise this again unless there is new evidence"
+                    : " — REJECTED by the human: do not raise this again unless there is new evidence",
+                ("agent", "accepted") => " — accepted by the human",
+                ("agent", "pending") => " — not yet triaged by the human",
+                (_, "resolved") => " — resolved",
+                _ => "",
+            };
+            s.Append($"- [{c.S("author")} / {st}] {Loc(c!)} (id: {c.S("id")}){note}\n    {Indent(c.S("text"))}\n");
+            foreach (var r in c["replies"].Items())
             {
-                var st = c.S("status");
-                var note = (c.S("author"), st) switch
-                {
-                    ("agent", "rejected") => " — REJECTED by the human: do not raise this again unless there is new evidence",
-                    ("agent", "accepted") => " — accepted by the human",
-                    ("agent", "pending") => " — not yet triaged by the human",
-                    (_, "resolved") => " — resolved",
-                    _ => "",
-                };
-                s.Append($"- [{c.S("author")} / {st}] {Loc(c!)}: {c.S("text").Trim()}{note}\n");
+                var who = r.S("author") == "user" ? "human" : r.S("author");
+                var rs = r.S("status").Length > 0 ? $" ({r.S("status")})" : "";
+                s.Append($"    ↳ {who}{rs}: {Indent(r.S("text"))}\n");
             }
         }
         return Util.Head(s.ToString(), max);
