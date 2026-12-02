@@ -44,7 +44,71 @@ public sealed class App
     public string Data => Path.Combine(Home, Config.DirName);
     public string UserSettingsPath => Path.Combine(UserDir, "settings.json");
     public string ProjectSettingsPath => Path.Combine(Data, "settings.json");
-    public JsonObject Settings() => Config.Merge(Config.Load(UserSettingsPath), Config.Load(ProjectSettingsPath));
+    public JsonObject Settings() => Config.Merge(Config.Load(UserSettingsPath), ProjectSettings());
+
+    // ---------------------------------------------------------------- project settings trust
+    // .agentdesk/settings.json comes with the repository, so a cloned or pulled project could set the
+    // agent command, hooks, shells or browser command, i.e. run code as this user. Project settings
+    // are therefore ignored until the user has seen and approved the exact file content (SHA-256),
+    // and again after every change to the file that did not come from this app.
+    public string TrustPath => Path.Combine(UserDir, "trusted-projects.json");
+    readonly object _trust = new();
+
+    /// Current project settings file: (exists, sha256 hex, raw text).
+    public (bool Exists, string Hash, string Text) ProjectSettingsFile()
+    {
+        var p = ProjectSettingsPath;
+        if (!File.Exists(p)) return (false, "", "");
+        var bytes = File.ReadAllBytes(p);
+        return (true, Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)), Encoding.UTF8.GetString(bytes));
+    }
+
+    string TrustKey => Paths.Canonical(Home);
+
+    /// The approved hash for this project ("" = never approved).
+    public string TrustedHash()
+    {
+        lock (_trust) return Config.Load(TrustPath).S(TrustKey);
+    }
+
+    public void SetTrustedHash(string hash)
+    {
+        lock (_trust)
+        {
+            var t = Config.Load(TrustPath);
+            if (hash.Length == 0) t.Remove(TrustKey); else t[TrustKey] = hash;
+            Config.Save(TrustPath, t);
+        }
+    }
+
+    public bool ProjectSettingsTrusted()
+    {
+        var f = ProjectSettingsFile();
+        return !f.Exists || f.Hash == TrustedHash();
+    }
+
+    /// Project settings when approved, else empty. Parses the same bytes that were hashed.
+    public JsonObject ProjectSettings()
+    {
+        var f = ProjectSettingsFile();
+        if (!f.Exists || f.Hash != TrustedHash()) return new JsonObject();
+        if (J.Parse(f.Text) is JsonObject o) return o;
+        Console.Error.WriteLine($"warning: ignoring invalid settings file {ProjectSettingsPath}");
+        return new JsonObject();
+    }
+
+    /// Write project settings from the UI. Refused while the file on disk is unapproved (so an edit cannot
+    /// silently approve someone else's content); the written file is approved, the user authored it.
+    public void SaveProjectSettings(JsonNode v)
+    {
+        lock (_trust)
+        {
+            if (!ProjectSettingsTrusted())
+                throw new UserError("The project settings file is not approved yet. Review it first (status bar: \"project settings ignored\").");
+            Config.Save(ProjectSettingsPath, v);
+            SetTrustedHash(ProjectSettingsFile().Hash);
+        }
+    }
     public void Emit(JsonNode ev) => Hub.Send(ev);
 
     static string RoundFile(long n, string what) => $"round-{n}.{what}";
@@ -175,7 +239,7 @@ public sealed class App
         var root = Root;
         var sid = session.S("id");
         var sdir = Store.SessionDir(sid);
-        long n = session["rounds"].Items().Count() + 1;
+        long n = Store.NextRound(session);
         var responseFile = Path.Combine(sdir, RoundFile(n, "response.json"));
         var promptFile = Path.Combine(sdir, RoundFile(n, "prompt.md"));
         var defaultBase = Git.DefaultBase(root, settings.S("baseBranch"));
@@ -256,7 +320,7 @@ public sealed class App
     Prepared PrepareForStart(JsonObject session, string action, string details, string? promptOverride)
     {
         var cached = _preview;
-        long n = session["rounds"].Items().Count() + 1;
+        long n = Store.NextRound(session);
         if (cached is null || cached.Key != PreparedKey(session.S("id"), action, details, n) || DateTime.UtcNow - cached.At > TimeSpan.FromMinutes(30))
             return PrepareRun(session, action, details, promptOverride);
         _preview = null;
@@ -367,22 +431,44 @@ public sealed class App
                 var rj = new JsonObject { ["summary"] = resp.S("summary") };
                 if (resp.S("text").Length > 0) rj["text"] = resp.S("text");
                 if (action != "review" && resp["comments"].Items().Any()) rj["comments"] = resp["comments"]!.DeepClone();
+                if (resp["comments"].Items().Any(c => c.S("text").Trim().Length > 0)) rj["commentsImported"] = true;
                 round["response"] = rj;
                 round["responseMtime"] = mtime;
             }
-            if (action == "review")
+            if (action is "review" or "fix" or "implement")
             {
+                // Re-imports (the file is rewritten while the agent works) replace this round's earlier import.
                 var cs = s.Arr("comments");
                 foreach (var old in cs.Where(c => c.S("author") == "agent" && c.L("round") == n && c.S("status") == "pending").ToList()) cs.Remove(old);
+                foreach (var c in cs.OfType<JsonObject>())
+                    if (c["replies"] is JsonArray reps)
+                        foreach (var old in reps.Where(r => r.S("author") == "agent" && r.L("round") == n).ToList()) reps.Remove(old);
                 foreach (var c in resp["comments"].Items())
                 {
-                    if (c.S("text").Trim().Length == 0) continue;
+                    var text = c.S("text").Trim();
+                    if (text.Length == 0) continue;
+                    // Fix / implement: {"id": "<comment id>", "status": "fixed|declined", "text": …} answers an
+                    // existing comment (shown as an agent reply on it); everything else is a new comment.
+                    var target = action != "review" && c.S("id").Length > 0
+                        ? cs.OfType<JsonObject>().FirstOrDefault(x => x.S("id") == c.S("id")) : null;
+                    if (target != null)
+                    {
+                        var st = c.S("status").Trim().ToLowerInvariant();
+                        target.Arr("replies").Add(new JsonObject
+                        {
+                            ["author"] = "agent", ["text"] = text, ["status"] = st is "fixed" or "declined" ? st : "",
+                            ["round"] = n, ["at"] = Util.Now(),
+                        });
+                        imported++;
+                        continue;
+                    }
                     var file = c.S("file");
                     if (file.StartsWith("./")) file = file[2..];
+                    if (file.Length == 0 && action != "review") continue; // a summary line, not anchored anywhere
                     cs.Add(new JsonObject
                     {
                         ["id"] = Util.ShortId(), ["author"] = "agent", ["file"] = file.Replace('\\', '/'),
-                        ["line"] = c.L("line"), ["endLine"] = c.L("endLine"), ["severity"] = c.S("severity"), ["text"] = c.S("text"),
+                        ["line"] = c.L("line"), ["endLine"] = c.L("endLine"), ["severity"] = c.S("severity"), ["text"] = text,
                         ["status"] = "pending", ["round"] = n, ["created"] = Util.Now(),
                     });
                     imported++;

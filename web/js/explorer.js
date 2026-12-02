@@ -1,6 +1,7 @@
 // File explorer tree, quick-open and text search.
 
 import { icon } from './icons.js';
+import { openCommentCounts, openCommentsUnder, commentBadge } from './review.js';
 import { h, api, S, app, toast, guard, clear, modal, confirmDlg, promptDlg, ctxMenu, dirname, basename, lsGet, lsSet, qs } from './util.js';
 
 export class Explorer {
@@ -46,6 +47,7 @@ export class Explorer {
     const frag = h('div');
     await this.renderDir('', 0, frag, sm);
     clear(this.tree).append(...frag.childNodes);
+    this.updateCommentBadges();
     if (this.tree.parentElement) this.tree.parentElement.scrollTop = st;
   }
 
@@ -62,6 +64,7 @@ export class Explorer {
       const st = sm.m.get(e.path);
       const row = h('div', {
         class: `tree-row ${e.ignored ? 'ignored' : ''} ${st ? 'st-' + st : ''} ${this.selected?.path === e.path ? 'selected' : ''}`,
+        dataset: { path: e.path, dir: e.dir ? '1' : '' },
         style: { paddingLeft: (6 + depth * 14) + 'px' }, title: e.path,
         onclick: () => {
           this.select(e, row);
@@ -72,8 +75,23 @@ export class Explorer {
       },
       h('span', { class: 'tw' }, e.dir ? (this.expanded.has(e.path) ? icon('chevronDown', 14) : icon('chevronRight', 14)) : ''),
       h('span', { class: 'nm' }, e.name),
+      h('span', { class: 'cb' }),
       st ? h('span', { class: `st st-${st}` }, st) : (e.dir && sm.dirs.has(e.path) ? h('span', { class: 'st', style: { color: 'var(--yellow)' } }, '•') : null));
       into.append(row, ...frag.childNodes);
+    }
+  }
+
+  /** Open-comment badges on files, and on folders whose comments are hidden (collapsed). Cheap: no re-listing. */
+  updateCommentBadges() {
+    const counts = openCommentCounts();
+    for (const row of this.tree.querySelectorAll('.tree-row')) {
+      const slot = row.querySelector(':scope > .cb');
+      if (!slot) continue;
+      const p = row.dataset.path;
+      const b = row.dataset.dir
+        ? (this.expanded.has(p) ? null : commentBadge(openCommentsUnder(counts, p), { folder: true }))
+        : commentBadge(counts.get(p));
+      slot.replaceChildren(...(b ? [b] : []));
     }
   }
 

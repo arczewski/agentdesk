@@ -205,6 +205,11 @@ Default prompts ask the agent to write JSON to `$RESPONSE_FILE`:
 {"summary": "…", "comments": [{"file": "src/a.rs", "line": 42, "severity": "high", "text": "…"}]}
 ```
 
+Each comment becomes a comment on that file/line ("needs triage") — in Review, Fix and Implement rounds
+(`endLine` optional for ranges). In Fix rounds the agent answers the comments it was given by id
+(`{"id": "<comment id>", "status": "fixed|declined", "text": "…"}`); those show as agent replies.
+Comment ids are listed in `$COMMENTS`.
+
 Adapt uses `{"suggestions": [{"text": "…", "contexts": ["review"], "replaces": "", "reason": "…"}]}`.
 If no file is written, the cleaned terminal output is used as the response.
 
@@ -233,6 +238,15 @@ If no file is written, the cleaned terminal output is used as the response.
 - Strict Content-Security-Policy (`script-src 'self'`); the UI never uses `innerHTML` with data.
 - File API paths are validated and canonicalised to stay inside the active worktree.
 - Git refs are validated (no option injection); remote ops run as `git` argv, not via a shell.
+- **Project settings need approval.** `.agentdesk/settings.json` comes with the repository and can set
+  the agent command, hooks, shells and browser command, i.e. run code as you. It is ignored until you
+  approve it in the UI, which shows the commands it sets and the full file. The approval is the
+  file's SHA-256, stored per project in `~/.agentdesk/trusted-projects.json`. Any change from
+  outside the app (pull, checkout, someone else's edit) is ignored again until re-approved. Saves you
+  make in the UI keep the approval. Saving project settings is refused while the file on disk is
+  unapproved, and approval can be revoked in Settings → Project.
+- Substituted values are quoted for the shell they land in (POSIX, PowerShell, cmd). On PowerShell
+  they are also escaped for the native program's argv parser (PowerShell 5.1 does not escape `"`).
 
 ## Limitations / notes
 

@@ -5,7 +5,7 @@
 import { icon } from './icons.js';
 import { h, api, S, app, toast, guard, clear, qs, basename, dirname, lsGet, lsSet } from './util.js';
 import { DiffView } from './diff.js';
-import { compareLabel, reviewedState, reviewedToggle, setReviewed, splitReviewed, reviewedGroup } from './review.js';
+import { compareLabel, openCommentCounts, commentBadge, reviewedState, reviewedToggle, setReviewed, splitReviewed, reviewedGroup } from './review.js';
 
 const ST = { M: ['M', 'st-M', 'modified'], A: ['A', 'st-A', 'added'], '?': ['U', 'st-A', 'untracked'], D: ['D', 'st-D', 'deleted'], R: ['R', 'st-R', 'renamed'], C: ['C', 'st-R', 'copied'], T: ['T', 'st-M', 'type changed'] };
 
@@ -89,7 +89,7 @@ export class CompareView {
   renderList() {
     const d = this.data;
     if (!d) return;
-    const comments = (S.session?.comments || []).filter(c => (c.ref || '') === this.commentRef());
+    const openCounts = openCommentCounts(this.commentRef());
     const maxChange = Math.max(1, ...d.files.map(f => Math.max(0, f.add) + Math.max(0, f.del)));
     clear(this.list);
     const [todo, done] = splitReviewed(d.files);
@@ -101,7 +101,6 @@ export class CompareView {
     const row = (f) => {
       const [letter, cls, label] = ST[f.status] || [f.status, '', f.status];
       const st = reviewedState(f);
-      const n = comments.filter(c => c.file === f.path).length;
       const total = Math.max(0, f.add) + Math.max(0, f.del);
       const w = Math.round(40 * total / maxChange);
       const addW = total ? Math.round(w * Math.max(0, f.add) / total) : 0;
@@ -109,7 +108,7 @@ export class CompareView {
         reviewedToggle(f, () => this.afterReviewed()),
         h('span', { class: `stc ${cls}`, title: label }, letter),
         h('div', { class: 'grow', style: { minWidth: 0 } },
-          h('div', { class: 'ellipsis' }, basename(f.path), n ? h('span', { class: 'badge blue', style: { marginLeft: '6px' } }, String(n)) : null,
+          h('div', { class: 'ellipsis' }, basename(f.path), commentBadge(openCounts.get(f.path)),
             st === 'stale' ? h('span', { class: 'badge yellow', style: { marginLeft: '6px' }, title: 'Changed since you marked it reviewed' }, 'changed') : null),
           h('div', { class: 'ellipsis muted', style: { fontSize: '11px' } }, f.orig ? `${f.orig} →` : dirname(f.path))),
         f.add < 0 ? h('span', { class: 'muted', style: { fontSize: '11px' } }, 'bin')

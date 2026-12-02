@@ -8,10 +8,10 @@ import { FileEditor } from './editor.js';
 import { DiffView } from './diff.js';
 import { GitPanel, BranchesView, CommitView, refreshGitStatus, worktreeDialog, addWorktreeDialog } from './git.js';
 import { ReviewPanel, HistoryPanel, SessionView, loadActiveSession, runAction, setActive } from './review.js';
-import { SettingsView } from './settings.js';
+import { SettingsView, reviewProjectSettings } from './settings.js';
 import { SteeringPanel } from './steering.js';
 import { CompareView, rememberCompare } from './compare.js';
-import { compareLabel } from './review.js';
+import { compareLabel, openCommentCounts, commentBadge } from './review.js';
 import { ACTIONS, actionFor, pretty } from './keys.js';
 
 let views = {};
@@ -141,6 +141,7 @@ function openTab({ id, title, icon, tooltip, el, obj, onShow, beforeClose, reope
   group.tabs.set(id, t);
   activateTab(t);
   persistTabs();
+  if (obj instanceof FileEditor) setTimeout(() => app.updateCommentBadges(), 0);
   return t;
 }
 
@@ -499,6 +500,7 @@ app.updateStatusbar = () => {
     g?.isRepo ? h('span', { class: 'it', onclick: () => app.showView('git') }, svgIcon('branch', 13), `${g.branch}${g.state ? ` (${g.state})` : ''}`, g.upstream ? `  ↑${g.ahead} ↓${g.behind}` : '') : null,
     g?.isRepo ? h('span', { class: 'it', onclick: () => app.showView('git') }, svgIcon('diff', 13), `${(g.files || []).length} changed`) : null,
     S.session ? h('span', { class: 'it', onclick: () => app.showView('review') }, svgIcon('review', 13), `${S.session.title} · ${(S.session.comments || []).filter(c => c.status === 'open' || c.status === 'pending').length} open`) : null,
+    S.projectTrust && !S.projectTrust.trusted ? h('span', { class: 'it trust-warn', title: 'The project\'s .agentdesk/settings.json is not approved and is ignored. Click to review it.', onclick: () => reviewProjectSettings(true) }, svgIcon('alert', 13), 'project settings ignored') : null,
     h('span', { class: 'it', onclick: () => app.toggleBottom() }, svgIcon('terminal', 13), `${running} running`),
     h('span', { class: 'grow' }),
     h('span', { class: 'it', title: S.state.root }, S.state.root),
@@ -513,6 +515,7 @@ const refreshGitNow = async (force = false) => {
   const changed = force || before !== JSON.stringify(S.git);
   if (S.state && S.git?.branch && S.git.branch !== S.state.branch) { S.state.branch = S.git.branch; renderTopbar(); }
   if (!changed) return;
+  reviewProjectSettings();
   for (const t of allTabs()) if (t.obj instanceof FileEditor) t.obj.updateConflict();
   if (currentView === 'git' && !document.getElementById('sidebar').classList.contains('hidden')) views.git.render();
   if (currentView === 'explorer') views.explorer.render().catch(() => {});
@@ -528,6 +531,21 @@ app.onSessionChanged = () => {
   if (currentView === 'review') views.review.render().catch(() => {});
   if (currentView === 'history') views.history.render().catch(() => {});
   for (const t of allTabs()) if (t.obj && t.obj.onSession) t.obj.onSession();
+  app.updateCommentBadges();
+  if (currentView === 'git' && !document.getElementById('sidebar').classList.contains('hidden')) views.git.render();
+};
+
+/** Open-comment badges on file tabs and in the explorer (after session changes / new tabs). */
+app.updateCommentBadges = () => {
+  const counts = openCommentCounts();
+  for (const t of allTabs()) {
+    if (!(t.obj instanceof FileEditor)) continue;
+    let slot = t.tabEl.querySelector(':scope > .cb');
+    if (!slot) { slot = h('span', { class: 'cb' }); t.tabEl.insertBefore(slot, t.tabEl.querySelector(':scope > .x')); }
+    const b = commentBadge(counts.get(t.obj.path));
+    slot.replaceChildren(...(b ? [b] : []));
+  }
+  if (views && views.explorer) views.explorer.updateCommentBadges();
 };
 
 app.reloadState = async () => {
@@ -584,6 +602,7 @@ function connectEvents() {
       case 'fs': onFs(); app.refreshGit(); break;
       case 'settings':
         api('/api/settings').then(s => { S.settings = s; app.applyUiSettings(); }).catch(() => {});
+        reviewProjectSettings();
         if (currentView === 'steering' && !views.steering.dirty) views.steering.render().catch(() => {});
         break;
       case 'root': app.reloadState().then(() => app.refreshGit()); break;
@@ -738,6 +757,9 @@ async function main() {
   addFold();
   app.updateStatusbar();
   connectEvents();
+  // project settings can run commands: ask before using them (again when they change, e.g. after a pull)
+  reviewProjectSettings();
+  addEventListener('focus', () => reviewProjectSettings());
   await app.terms.load();
   await restoreLayout();
   // background polling: git status + open file changes made by agents

@@ -1,7 +1,7 @@
 // Settings editor: user (~/.agentdesk/settings.json) and project (.agentdesk/settings.json) scopes.
 
 import { icon } from './icons.js';
-import { h, api, S, app, toast, guard, clear, confirmDlg } from './util.js';
+import { h, api, S, app, toast, guard, clear, confirmDlg, modal } from './util.js';
 import { ACTIONS, comboFromEvent, pretty } from './keys.js';
 
 const CONTEXTS = ['review', 'fix', 'implement', 'adapt'];
@@ -19,6 +19,57 @@ const VARS_HELP = [
   ['$PROJECT_DIR $BRANCH $BASE $SESSION_ID $SESSION_DIR $CONTEXT', 'Context values; also exported as AD_* env vars'],
   ['$COMMIT_MESSAGE $PUSH_MODE $MERGE_REF $ONTO', 'Available in the matching hooks'],
 ];
+
+// ------------------------------------------------------------------ project settings approval
+
+let trustDlgOpen = false;
+
+/**
+ * .agentdesk/settings.json comes with the repository and can make agentdesk run commands as the user.
+ * The server ignores it until the user approved this exact content; this shows it and asks.
+ * `force`: open even if the user dismissed it in this browser session (status bar / settings button).
+ */
+export async function reviewProjectSettings(force = false) {
+  let t;
+  try { t = await api('/api/project/trust'); } catch { return; }
+  const was = S.projectTrust;
+  S.projectTrust = t;
+  if (!was || was.trusted !== t.trusted || was.hash !== t.hash) app.updateStatusbar && app.updateStatusbar();
+  if (t.trusted) { if (force) toast(t.exists ? 'Project settings are approved' : 'This project has no settings file', 'ok'); return; }
+  const dismissKey = 'trustDismissed:' + t.hash;
+  if (!force) { try { if (sessionStorage.getItem(dismissKey)) return; } catch {} }
+  if (trustDlgOpen) return;
+  trustDlgOpen = true;
+  const cmds = t.commands || [];
+  modal({
+    title: t.changed ? 'Project settings changed. Approve again?' : 'Approve this project\'s settings?',
+    wide: true,
+    onClose: () => { trustDlgOpen = false; },
+    body: [
+      h('div', { class: 'trust-intro' },
+        h('p', null, h('span', { class: 'mono' }, '.agentdesk/settings.json'), ' comes with this project. It can make agentdesk ',
+          h('b', null, 'run commands as you'), ' (agent command, hooks, shells, browser command) and add text to every agent prompt.'),
+        h('p', null, t.changed
+          ? 'It changed since you approved it (for example after a pull or a branch switch), so it is ignored until you approve the new content.'
+          : 'It is ignored until you approve it. Approval covers exactly this content; any later change asks again.')),
+      t.parseError ? h('div', { class: 'warn' }, `The file is not valid JSON (${t.parseError}); approving it has no effect until it is fixed.`) : null,
+      h('div', { class: 'trust-h' }, cmds.length ? `Commands it sets (${cmds.length})` : 'Commands it sets'),
+      cmds.length
+        ? h('table', { class: 'kv trust-cmds' }, cmds.map(c => h('tr', null, h('td', null, c.key), h('td', { class: 'mono' }, c.value))))
+        : h('div', { class: 'muted', style: { fontSize: '12.5px' } }, 'None: no agent command, hooks, shell or browser command. It only sets prompts, steering or options.'),
+      h('div', { class: 'trust-h' }, 'Full file ', h('span', { class: 'muted mono', style: { fontWeight: 400 } }, t.path)),
+      h('pre', { class: 'trust-file' }, t.text),
+    ],
+    buttons: [
+      { label: 'Keep ignoring', onClick: () => { try { sessionStorage.setItem(dismissKey, '1'); } catch {} } },
+      { label: 'Approve and use', busyLabel: 'Approving…', primary: true, onClick: async () => {
+        S.projectTrust = await api('/api/project/trust', { trust: true, hash: t.hash });
+        toast('Project settings approved', 'ok');
+        app.updateStatusbar && app.updateStatusbar();
+      } },
+    ],
+  });
+}
 
 function clone(v) { return JSON.parse(JSON.stringify(v ?? {})); }
 
@@ -119,7 +170,20 @@ export class SettingsView {
         h('span', { class: 'mono muted', style: { fontSize: '12px' } }, path)),
       h('div', { class: 'hint', style: { marginTop: '6px' } }, this.scope === 'project'
         ? 'Project settings override user settings. Empty fields inherit (placeholder shows the effective value). Steering and hooks from both scopes are combined; named prompts override by name.'
-        : 'User settings apply to every project unless the project overrides them.'));
+        : 'User settings apply to every project unless the project overrides them.'),
+      this.scope === 'project' && d.projectTrusted === false
+        ? h('div', { class: 'banner yellow', style: { marginTop: '8px' } }, icon('alert', 15),
+          h('span', { class: 'grow' }, 'This project\'s settings file is not approved, so it is ignored and cannot be edited here. Review it to approve it.'),
+          h('button', { class: 'btn small', onclick: () => reviewProjectSettings(true) }, 'Review file…'))
+        : null,
+      this.scope === 'project' && d.projectTrusted !== false && S.projectTrust?.exists
+        ? h('div', { class: 'row', style: { marginTop: '6px' } }, h('button', { class: 'btn small ghost', title: 'Forget the approval: the file is ignored until you approve it again', onclick: guard(async () => {
+          if (!await confirmDlg('Revoke approval', 'Ignore this project\'s settings file until you approve it again?', { okLabel: 'Revoke' })) return;
+          await api('/api/project/trust', { trust: false });
+          await this.refresh();
+          reviewProjectSettings();
+        }) }, 'Revoke project settings approval'))
+        : null);
 
     // ---- commands
     this.el.append(h('h3', null, 'Agent commands'),

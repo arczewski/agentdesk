@@ -2,7 +2,7 @@
 
 import { icon } from './icons.js';
 import { h, api, S, app, toast, guard, clear, modal, confirmDlg, promptDlg, section, ctxMenu, qs, basename, dirname, lsGet, lsSet } from './util.js';
-import { runHooks } from './review.js';
+import { runHooks, openCommentCounts, commentBadge } from './review.js';
 import { DiffView } from './diff.js';
 
 const STC = { M: 'M', A: 'A', D: 'D', R: 'R', C: 'C', U: 'U', '?': 'U' };
@@ -171,6 +171,7 @@ export class GitPanel {
     h('span', { class: `stc st-${STC[letter] || letter}` }, STC[letter] || letter),
     h('span', { class: 'ellipsis' }, basename(f.path)),
     h('span', { class: 'muted ellipsis grow', style: { fontSize: '11px' } }, dirname(f.path)),
+    commentBadge(openCommentCounts().get(f.path)),
     h('span', { class: 'acts' }, acts));
   }
 }

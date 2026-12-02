@@ -10,6 +10,42 @@ export function commentsFor(path, ref = '') {
   return S.session ? (S.session.comments || []).filter(c => c.file === path && (c.ref || '') === ref) : [];
 }
 
+// ------------------------------------------------------------------ open-comment indicators
+
+/** Comments still needing attention: open (user), needs triage (agent), accepted (to be fixed). */
+export const isOpenComment = (c) => c.status === 'open' || c.status === 'pending' || c.status === 'accepted';
+
+/** Open comments of the active session per file path. `ref`: only that version ('' = working tree); omitted = any. */
+export function openCommentCounts(ref) {
+  const m = new Map();
+  for (const c of (S.session && S.session.comments) || []) {
+    if (!c.file || !isOpenComment(c) || (ref !== undefined && (c.ref || '') !== ref)) continue;
+    const e = m.get(c.file) || { n: 0, open: 0, pending: 0, accepted: 0 };
+    e.n++; e[c.status]++;
+    m.set(c.file, e);
+  }
+  return m;
+}
+
+/** Sum for a folder: every file below `dir`. */
+export function openCommentsUnder(counts, dir) {
+  const pre = dir ? dir + '/' : '';
+  let n = 0;
+  for (const [p, e] of counts) if (p.startsWith(pre)) n += e.n;
+  return n;
+}
+
+/** Small speech-bubble badge with the count; null when there is nothing open. */
+export function commentBadge(e, { folder = false } = {}) {
+  const n = typeof e === 'number' ? e : e ? e.n : 0;
+  if (!n) return null;
+  const parts = typeof e === 'object' && e
+    ? [e.open && `${e.open} open`, e.pending && `${e.pending} needs triage`, e.accepted && `${e.accepted} accepted (to fix)`].filter(Boolean).join(', ')
+    : `${n} open`;
+  return h('span', { class: `cbadge ${folder ? 'folder' : ''} ${typeof e === 'object' && e && e.pending ? 'triage' : ''}`, title: folder ? `${n} open comment${n === 1 ? '' : 's'} in this folder` : `Comments: ${parts}` },
+    icon('review', 11), String(n));
+}
+
 export function compareLabel(c) {
   if (!c || !c.from) return '';
   return `${c.from}${c.dots === 2 ? '..' : '...'}${c.to || 'working tree'}`;
@@ -66,7 +102,10 @@ export function renderComment(c, { onLoc } = {}) {
       c.file ? h('span', { class: 'loc', title: 'Open', onclick: onLoc || (() => app.openFile(c.file, c.line, c.endLine)) }, loc(c)) : null,
       h('span', { class: 'muted' }, `round ${c.round || 1}`)),
     h('div', { class: 'ctext' }, c.text),
-    (c.replies || []).map(r => h('div', { class: 'reply' }, `${r.author === 'user' ? 'you' : r.author}: ${r.text}`)),
+    (c.replies || []).map(r => h('div', { class: `reply ${r.author === 'agent' ? 'agent' : ''}` },
+      h('b', null, r.author === 'user' ? 'you' : r.author === 'agent' ? `agent${r.round ? ` (round ${r.round})` : ''}` : r.author),
+      r.status ? h('span', { class: `badge ${r.status === 'fixed' ? 'green' : 'yellow'}`, style: { marginLeft: '6px' } }, r.status) : null,
+      h('span', null, ': ' + r.text))),
     S.session && S.session.comments?.some(x => x.id === c.id) ? h('div', { class: 'cacts' }, acts) : null);
 }
 
@@ -399,13 +438,13 @@ export class ReviewPanel {
       if (this.changes.error) list.append(h('div', { class: 'pad warn' }, this.changes.error));
       const ref = spec.to || '';
       const redraw = () => this.render(false);
+      const openCounts = openCommentCounts(ref);
       const row = (f) => {
-        const n = comments.filter(c => c.file === f.path && (c.ref || '') === ref).length;
         const st = reviewedState(f);
         return h('div', { class: `list-row ${st === 'yes' ? 'rv-done' : ''}`, title: f.path, onclick: () => app.openCompare(spec, f.path) },
           reviewedToggle(f, redraw),
           h('span', { class: `stc st-${f.status === '?' ? 'A' : f.status}` }, f.status === '?' ? 'U' : f.status),
-          h('span', { class: 'path grow' }, f.path), n ? h('span', { class: 'badge blue' }, String(n)) : null,
+          h('span', { class: 'path grow' }, f.path), commentBadge(openCounts.get(f.path)),
           st === 'stale' ? h('span', { class: 'badge yellow', title: 'Changed since you marked it reviewed' }, 'changed') : null,
           f.add >= 0 ? h('span', { class: 'cmp-counts' }, h('span', { class: 'add' }, `+${f.add}`), h('span', { class: 'del' }, `−${f.del}`)) : null,
           !spec.to ? h('span', { class: 'acts' }, h('button', { class: 'iconbtn', title: 'Open file', onclick: (e) => { e.stopPropagation(); app.openFile(f.path); } }, icon('external'))) : null);
@@ -507,6 +546,7 @@ export class SessionView {
         h('span', { class: 'grow' }),
         !active && s.kind !== 'adapt' ? h('button', { class: 'btn small primary', onclick: guard(() => setActive(s.id)) }, 'Make active') : null,
         s.kind === 'adapt' ? h('button', { class: 'btn small', onclick: guard(() => runAction('adapt')) }, 'Run new adapt') : null,
+        h('button', { class: 'btn small', title: 'View and edit session.json directly (strip failed rounds, noise, …)', onclick: guard(() => this.editRaw()) }, icon('pencil', 13), 'Edit session file'),
         h('button', { class: 'btn small danger', onclick: guard(async () => {
           if (!await confirmDlg('Delete session', `Permanently delete session "${s.title}" and all its history files? This cannot be undone.`, { okLabel: 'Delete', danger: true })) return;
           await api('/api/session/delete', { id: s.id });
@@ -564,13 +604,53 @@ export class SessionView {
       h('div', { class: 'ch' }, h('b', null, `#${r.n} ${r.action}`), h('span', { class: `badge ${st[1]}` }, st[0]), r.edited ? h('span', { class: 'badge yellow' }, 'prompt edited') : null,
         h('span', { class: 'muted' }, `${fmtDate(r.started)}${r.ended ? ' → ' + fmtDate(r.ended) : ''}`), h('span', { class: 'grow' }),
         r.termAlive ? h('button', { class: 'btn small', onclick: () => app.terms.show(r.termId) }, 'Show terminal') : null,
-        h('button', { class: 'btn small', onclick: guard(async () => { const x = await api('/api/run/import', { sessionId: s.id, round: r.n }); toast(x.imported ? 'Response imported' : 'No response file yet', x.imported ? 'ok' : 'warn'); }) }, 'Re-import response')),
+        h('button', { class: 'btn small', onclick: guard(async () => { const x = await api('/api/run/import', { sessionId: s.id, round: r.n }); toast(x.imported ? 'Response imported' : 'No response file yet', x.imported ? 'ok' : 'warn'); }) }, 'Re-import response'),
+        h('button', { class: 'iconbtn', title: 'Delete this round (e.g. a failed launch)', onclick: guard(async () => {
+          if (!await confirmDlg('Delete round', `Delete round #${r.n} (${r.action})? Its prompt, command, terminal log and response files are removed, and so are agent findings from it that were never triaged. Later rounds no longer see it in their history. This cannot be undone.`, { danger: true, okLabel: 'Delete round' })) return;
+          const x = await api('/api/session/round/delete', { id: s.id, n: r.n });
+          toast(`Round #${r.n} deleted${x.findings ? ` (+${x.findings} untriaged finding${x.findings === 1 ? '' : 's'})` : ''}`, 'ok');
+          await this.refresh();
+        }) }, icon('trash'))),
       h('div', { class: 'muted mono', style: { fontSize: '12px', margin: '4px 0' } }, r.commandTemplate),
       (r.steering || []).length ? h('div', { class: 'hint' }, `${r.steering.length} steering rule(s) applied · ${(r.commentIds || []).length} comment(s) sent`) : h('div', { class: 'hint' }, `${(r.commentIds || []).length} comment(s) sent`),
       resp.summary || resp.text ? h('div', { style: { margin: '6px 0', whiteSpace: 'pre-wrap' } }, h('b', null, 'Agent: '), resp.summary || resp.text) : null,
       (resp.comments || []).length ? h('ul', null, resp.comments.map(c => h('li', null, h('span', { class: 'mono' }, `${c.file || ''}${c.line ? ':' + c.line : ''} `), c.text))) : null,
       h('div', { class: 'row wrap', style: { marginTop: '6px' } }, files.map(([l, n, c]) => h('button', { class: 'btn small', onclick: () => show(l, n, c) }, l))),
       out);
+  }
+
+  /** Popup JSON editor for session.json. */
+  async editRaw() {
+    const raw = await api(`/api/session/raw?${qs({ id: this.id })}`);
+    const ta = h('textarea', { class: 'prompt mono session-raw', value: raw.text, spellcheck: 'false' });
+    const msg = h('span', { class: 'hint grow' });
+    const validate = () => {
+      try { JSON.parse(ta.value); msg.textContent = 'Valid JSON'; msg.className = 'hint grow ok'; return true; }
+      catch (e) { msg.textContent = e.message; msg.className = 'hint grow bad'; return false; }
+    };
+    ta.addEventListener('input', () => validate());
+    validate();
+    modal({
+      title: h('span', null, 'Session file ', h('span', { class: 'mono muted', style: { fontWeight: 400, fontSize: '12px' } }, raw.path)),
+      xwide: true,
+      persistent: true,
+      body: [
+        h('div', { class: 'hint' }, 'The whole session as stored on disk: rounds (what was sent and run), comments with replies, details. Remove what you do not want the next rounds to see, e.g. a failed launch (or use the trash button on a round, which also deletes its files). "id" must stay the same; "rounds" and "comments" must stay arrays.'),
+        ta,
+        h('div', { class: 'row' }, msg,
+          h('button', { class: 'btn small', onclick: () => { if (validate()) ta.value = JSON.stringify(JSON.parse(ta.value), null, 2); } }, 'Format')),
+      ],
+      buttons: [
+        { label: 'Cancel', onClick: async () => ta.value === raw.text || await confirmDlg('Discard changes', 'Close the editor and discard your changes?', { danger: true, okLabel: 'Discard' }) ? undefined : false },
+        { label: 'Save', busyLabel: 'Saving…', primary: true, onClick: async () => {
+          if (!validate()) { toast('Fix the JSON first', 'warn'); return false; }
+          await api('/api/session/raw', { id: this.id, text: ta.value });
+          toast('Session file saved', 'ok');
+          await this.refresh();
+        } },
+      ],
+    });
+    setTimeout(() => ta.focus(), 0);
   }
 
   renderSuggestions(s) {

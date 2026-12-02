@@ -22,7 +22,9 @@ When you are done, write your findings as JSON to this file (create or overwrite
 $RESPONSE_FILE
 
 Use exactly this format:
-{"summary": "<short overall assessment>", "comments": [{"file": "<path relative to the repository root>", "line": <line number in the current version>, "severity": "high|medium|low", "text": "<finding and suggested fix>"}]}
+{"summary": "<short overall assessment>", "comments": [{"file": "<path relative to the repository root>", "line": <line number in the current version>, "endLine": <optional last line of the range>, "severity": "high|medium|low", "text": "<finding and suggested fix>"}]}
+
+Write one entry per finding, anchored to the most relevant line (use endLine for a range). Each entry appears as a comment on that file and line for the human to accept or reject.
 
 Do not modify any source files during a review.
 """;
@@ -40,7 +42,9 @@ When you are done, write a JSON summary to this file (create or overwrite it):
 $RESPONSE_FILE
 
 Format:
-{"summary": "<what you changed and how you verified it>", "comments": [{"file": "<path>", "line": <line>, "text": "<how the comment was addressed, or why not>"}]}
+{"summary": "<what you changed and how you verified it>", "comments": [{"id": "<id of the review comment you are answering>", "status": "fixed|declined", "text": "<how it was addressed, or why not>"}, {"file": "<path relative to the repository root>", "line": <line>, "endLine": <optional>, "severity": "high|medium|low", "text": "<a new note for the reviewer: something to double-check, a follow-up, a risk>"}]}
+
+Answer every review comment above with one entry carrying its id; it is shown as your reply on that comment. Add entries with file/line only for new things the reviewer should look at.
 """;
 
     public const string ImplementPrompt = """
@@ -59,7 +63,9 @@ When you are done, write a JSON summary to this file (create or overwrite it):
 $RESPONSE_FILE
 
 Format:
-{"summary": "<what you implemented, files touched, how you verified it, open questions>"}
+{"summary": "<what you implemented, files touched, how you verified it, open questions>", "comments": [{"file": "<path relative to the repository root>", "line": <line>, "endLine": <optional>, "severity": "high|medium|low", "text": "<note for the reviewer: a decision, trade-off, TODO or area that needs careful review>"}]}
+
+The comments are optional; each one appears on that file and line for the human reviewer. Use them for places worth a closer look, not to narrate every change.
 """;
 
     public const string AdaptPrompt = """

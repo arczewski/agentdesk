@@ -252,6 +252,15 @@ public static class Api
                 return Ok();
             }
             case ("POST", "/api/session/update"): return SessionUpdate(app, b);
+            case ("GET", "/api/session/raw"):
+            {
+                var id = q("id");
+                var p = Path.Combine(app.Store.SessionDir(id), "session.json");
+                if (!File.Exists(p)) throw new UserError($"session {id} not found");
+                return new JsonObject { ["path"] = p, ["text"] = File.ReadAllText(p) };
+            }
+            case ("POST", "/api/session/raw"): return SessionRawSave(app, b);
+            case ("POST", "/api/session/round/delete"): return RoundDelete(app, b);
             case ("POST", "/api/session/delete"):
             {
                 var id = b.S("id");
@@ -270,6 +279,8 @@ public static class Api
             case ("POST", "/api/adapt/apply"): return AdaptApply(app, b);
 
             case ("GET", "/api/settings"): return SettingsGet(app);
+            case ("GET", "/api/project/trust"): return ProjectTrustGet(app);
+            case ("POST", "/api/project/trust"): return ProjectTrustSet(app, b);
             case ("POST", "/api/settings/save"): return SettingsSave(app, b);
             case ("POST", "/api/hook/run"):
             {
@@ -295,6 +306,7 @@ public static class Api
             ["branch"] = Git.CurrentBranch(root), ["isRepo"] = Git.GitDir(root) != null, ["worktrees"] = Git.Worktrees(root),
             ["activeSession"] = app.Store.State().S("activeSession"), ["dataDir"] = app.Data,
             ["userSettingsPath"] = app.UserSettingsPath, ["projectSettingsPath"] = app.ProjectSettingsPath,
+            ["projectSettingsTrusted"] = app.ProjectSettingsTrusted(),
             ["version"] = typeof(Api).Assembly.GetName().Version?.ToString(3) ?? "",
         };
     }
@@ -812,6 +824,55 @@ public static class Api
         return s;
     }
 
+    /// Replace session.json with text edited by the user (to strip failed rounds, noise, …).
+    static JsonObject SessionRawSave(App app, JsonNode b)
+    {
+        var id = b.S("id");
+        JsonNode? parsed;
+        try { parsed = J.Parse(b.S("text")); }
+        catch (Exception e) { throw new UserError($"Not valid JSON: {e.Message}"); }
+        if (parsed is not JsonObject s) throw new UserError("The session file must be a JSON object.");
+        if (s.S("id") != id) throw new UserError($"\"id\" must stay \"{id}\".");
+        foreach (var k in new[] { "rounds", "comments" })
+            if (s[k] is not null and not JsonArray) throw new UserError($"\"{k}\" must be an array.");
+        foreach (var r in s["rounds"].Items())
+            if (r is not JsonObject || r.L("n") <= 0) throw new UserError("Every round needs a positive \"n\".");
+        lock (app.Lock)
+        {
+            app.Store.Load(id); // must exist
+            app.Store.Save(s);
+        }
+        app.Store.Event(id, new JsonObject { ["type"] = "session-edited" });
+        app.Emit(new JsonObject { ["type"] = "session", ["id"] = id });
+        return Ok();
+    }
+
+    /// Remove a round: its entry, its files (prompt, command, log, response) and the agent findings it
+    /// produced that were never triaged. Refused while its terminal still runs.
+    static JsonObject RoundDelete(App app, JsonNode b)
+    {
+        var id = b.S("id");
+        var n = b.L("n");
+        var removedFindings = 0;
+        app.ModifySession(id, s =>
+        {
+            var round = s["rounds"].Items().OfType<JsonObject>().FirstOrDefault(r => r.L("n") == n) ?? throw new UserError($"round {n} not found");
+            if (app.Terms.Get(round.S("termId")) is { ExitCode: null }) throw new UserError("This round's terminal is still running. Stop it first.");
+            s.Arr("rounds").Remove(round);
+            var cs = s.Arr("comments");
+            foreach (var c in cs.Where(c => c.S("author") == "agent" && c.L("round") == n && c.S("status") == "pending").ToList()) { cs.Remove(c); removedFindings++; }
+            foreach (var c in cs.OfType<JsonObject>())
+            {
+                if (c["sentInRounds"] is JsonArray sent) foreach (var x in sent.Where(x => x.L() == n).ToList()) sent.Remove(x);
+                if (c["replies"] is JsonArray reps) foreach (var r in reps.Where(r => r.S("author") == "agent" && r.L("round") == n).ToList()) reps.Remove(r);
+            }
+        });
+        var dir = app.Store.SessionDir(id);
+        foreach (var f in Directory.GetFiles(dir, $"round-{n}.*")) try { File.Delete(f); } catch { }
+        app.Store.Event(id, new JsonObject { ["type"] = "round-deleted", ["round"] = n, ["findings"] = removedFindings });
+        return new JsonObject { ["ok"] = true, ["findings"] = removedFindings };
+    }
+
     static JsonObject SessionUpdate(App app, JsonNode b)
     {
         var id = b.S("id");
@@ -884,7 +945,7 @@ public static class Api
         };
         app.ModifySession(sid, s =>
         {
-            c["round"] = s["rounds"].Items().Count() + 1;
+            c["round"] = Store.NextRound(s);
             s.Arr("comments").Add(c.DeepClone());
         });
         app.Store.Event(sid, new JsonObject { ["type"] = "comment-added", ["comment"] = c.DeepClone() });
@@ -959,7 +1020,9 @@ public static class Api
     {
         var scope = b.S("scope");
         var path = scope == "project" ? app.ProjectSettingsPath : app.UserSettingsPath;
-        var settings = Config.Load(path);
+        if (scope == "project" && !app.ProjectSettingsTrusted())
+            throw new UserError("The project settings file is not approved yet. Review it first, or apply the suggestions to your user settings.");
+        var settings = scope == "project" ? app.ProjectSettings() : Config.Load(path);
         if (settings["steering"] is not JsonArray) settings["steering"] = new JsonArray();
         var list = (JsonArray)settings["steering"]!;
         int applied = 0;
@@ -978,7 +1041,7 @@ public static class Api
             else list.Add(new JsonObject { ["id"] = Util.ShortId(), ["text"] = text, ["contexts"] = ctx, ["enabled"] = true, ["source"] = "adapt" });
             applied++;
         }
-        Config.Save(path, settings);
+        if (scope == "project") app.SaveProjectSettings(settings); else Config.Save(path, settings);
         var sid = b.S("sessionId");
         if (sid.Length > 0)
         {
@@ -1003,12 +1066,66 @@ public static class Api
     static JsonObject SettingsGet(App app)
     {
         var user = Config.Normalize(Config.Load(app.UserSettingsPath));
-        var project = Config.Normalize(Config.Load(app.ProjectSettingsPath));
+        var project = Config.Normalize(app.ProjectSettings());
         return new JsonObject
         {
             ["user"] = user.DeepClone(), ["project"] = project.DeepClone(), ["merged"] = Config.Merge(user, project),
+            ["projectTrusted"] = app.ProjectSettingsTrusted(),
             ["defaults"] = Config.Defaults(), ["userPath"] = app.UserSettingsPath, ["projectPath"] = app.ProjectSettingsPath,
         };
+    }
+
+    /// What the approval dialog shows: the raw file plus every command-like value it sets.
+    static JsonObject ProjectTrustGet(App app)
+    {
+        var f = app.ProjectSettingsFile();
+        var trusted = app.TrustedHash();
+        var commands = new JsonArray();
+        var parseError = "";
+        if (f.Exists)
+        {
+            JsonNode? parsed = null;
+            try { parsed = J.Parse(f.Text); } catch (Exception e) { parseError = e.Message; }
+            if (parsed is JsonObject o)
+            {
+                void Add(string key, JsonNode? v)
+                {
+                    if (v is null) return;
+                    var text = v is JsonValue jv && jv.TryGetValue<string>(out var str) ? str : v.ToJsonString();
+                    if (text.Trim().Length > 0) commands.Add(new JsonObject { ["key"] = key, ["value"] = text });
+                }
+                foreach (var k in new[] { "agentCommand", "agentTerminalCommand", "browserCommand", "shell", "interactiveShell" }) Add(k, o[k]);
+                if (o["commands"] is JsonObject cmds) foreach (var (k, v) in cmds) Add($"commands.{k}", v);
+                int i = 0;
+                foreach (var hk in o["hooks"].Items())
+                {
+                    i++;
+                    Add($"hooks[{i}] {hk.S("event")} {hk.S("name")}".TrimEnd(), hk["command"]);
+                }
+            }
+            else if (parsed is not null) parseError = "not a JSON object";
+        }
+        return new JsonObject
+        {
+            ["exists"] = f.Exists, ["path"] = app.ProjectSettingsPath, ["hash"] = f.Hash,
+            ["trusted"] = !f.Exists || f.Hash == trusted, ["changed"] = trusted.Length > 0 && f.Exists && f.Hash != trusted,
+            ["text"] = Util.Head(f.Text, 512 * 1024), ["commands"] = commands, ["parseError"] = parseError,
+        };
+    }
+
+    /// Approve (trust: true + the hash the user saw) or revoke approval of the project settings file.
+    static JsonObject ProjectTrustSet(App app, JsonNode b)
+    {
+        if (!b.B("trust")) app.SetTrustedHash("");
+        else
+        {
+            var f = app.ProjectSettingsFile();
+            if (!f.Exists) throw new UserError("there is no project settings file");
+            if (b.S("hash") != f.Hash) throw new UserError("The project settings file changed while you were reviewing it. Review it again.");
+            app.SetTrustedHash(f.Hash);
+        }
+        app.Emit(new JsonObject { ["type"] = "settings" });
+        return ProjectTrustGet(app);
     }
 
     static void EnsureIds(JsonObject v, string key)
@@ -1042,13 +1159,12 @@ public static class Api
             }
             s["prompts"] = keep;
         }
-        var path = b.S("scope") switch
+        switch (b.S("scope"))
         {
-            "project" => app.ProjectSettingsPath,
-            "user" => app.UserSettingsPath,
-            _ => throw new UserError("scope must be user or project"),
-        };
-        Config.Save(path, s);
+            case "project": app.SaveProjectSettings(s); break;
+            case "user": Config.Save(app.UserSettingsPath, s); break;
+            default: throw new UserError("scope must be user or project");
+        }
         app.Emit(new JsonObject { ["type"] = "settings" });
         return SettingsGet(app);
     }

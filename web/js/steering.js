@@ -13,7 +13,6 @@ export class SteeringPanel {
   constructor() {
     this.scope = lsGet('steeringScope', 'project');
     this.dirty = false;
-    this.open = new Set();
     this.el = h('div', { class: 'col', style: { height: '100%', gap: '0' } });
   }
 
@@ -46,7 +45,6 @@ export class SteeringPanel {
     this.scope = s;
     lsSet('steeringScope', s);
     this.dirty = false;
-    this.open.clear();
     await this.render();
   }
 
@@ -97,13 +95,7 @@ export class SteeringPanel {
     kList.append(h('div', { class: 'hint', style: { padding: '0 10px' } }, 'Named prompts. Insert one with $<NAME>_PROMPT in commands, hooks or other prompts. review / fix / implement / adapt are the templates used by those buttons.'));
     this.prompts.forEach((p, i) => kList.append(this.promptItem(p, i)));
     if (!this.prompts.length) kList.append(h('div', { class: 'pad muted' }, `No ${this.scope} prompts yet.`));
-    kList.append(h('div', { class: 'pad', style: { paddingTop: '2px' } }, h('button', { class: 'btn small', onclick: () => {
-      this.prompts.push({ name: '', description: '', content: '' });
-      this.open.add(this.prompts.length - 1);
-      this.setDirty(); this.draw();
-      const inputs = this.el.querySelectorAll('.prompt-name');
-      inputs[inputs.length - 1]?.focus();
-    } }, icon('plus', 14), 'Add prompt')));
+    kList.append(h('div', { class: 'pad', style: { paddingTop: '2px' } }, h('button', { class: 'btn small', onclick: () => this.promptDialog({ mode: 'new' }) }, icon('plus', 14), 'Add prompt')));
     // effective prompts defined elsewhere (built-in defaults or the other scope)
     const own = new Set(this.prompts.map(p => sanitize(p.name).toLowerCase()));
     const inherited = [];
@@ -124,7 +116,7 @@ export class SteeringPanel {
           h('span', { class: 'badge' }, p.scope),
           BUILTIN[p.name] ? h('span', { class: 'badge blue', title: `Template for ${BUILTIN[p.name]}` }, BUILTIN[p.name]) : null,
           h('span', { class: 'grow' }),
-          h('button', { class: 'btn small', title: `Edit a copy in ${this.scope} scope`, onclick: () => this.customizeDialog(p) }, 'Customize')))));
+          h('button', { class: 'btn small', title: `Edit a copy in ${this.scope} scope`, onclick: () => this.promptDialog({ mode: 'customize', p }) }, 'Customize')))));
     }
     body.append(sectionEl(`Prompts (${this.prompts.length})`, kList));
     this.el.append(body);
@@ -163,59 +155,71 @@ export class SteeringPanel {
     return item;
   }
 
-  /** Popup editor that saves a copy of an inherited prompt into the current scope. */
-  customizeDialog(p) {
+  /**
+   * Popup prompt editor.
+   * mode 'new': add a prompt; 'edit': change prompt #index of this scope; 'customize': save a copy of an
+   * inherited (default / other scope) prompt into this scope. Saving writes the scope right away.
+   */
+  promptDialog({ mode, p = { name: '', description: '', content: '' }, index = -1 }) {
     const builtin = BUILTIN[sanitize(p.name).toLowerCase()];
-    const desc = h('input', { type: 'text', value: p.description || '', placeholder: 'description' });
-    const ta = h('textarea', { class: 'prompt', value: p.content || '', spellcheck: 'false', autofocus: true });
-    modal({
-      title: h('span', null, 'Customize ', h('span', { class: 'mono' }, varOf(p.name))),
+    const name = h('input', { type: 'text', class: 'mono', value: p.name || '', placeholder: 'name (letters, digits, _), e.g. security', disabled: mode === 'customize' });
+    const ref = h('span', { class: 'mono muted', style: { fontSize: '12px' } }, `Insert with ${varOf(p.name)}`);
+    name.addEventListener('input', () => { ref.textContent = `Insert with ${varOf(name.value)}`; });
+    const desc = h('input', { type: 'text', value: p.description || '', placeholder: 'description (optional)' });
+    const ta = h('textarea', { class: 'prompt', value: p.content || '', spellcheck: 'false', placeholder: 'Prompt text…' });
+    const original = JSON.stringify([p.name || '', p.description || '', p.content || '']);
+    const changed = () => JSON.stringify([name.value, desc.value, ta.value]) !== original;
+    const dlg = modal({
+      title: mode === 'new' ? 'New prompt' : h('span', null, mode === 'customize' ? 'Customize ' : 'Edit ', h('span', { class: 'mono' }, varOf(p.name))),
       xwide: true,
+      persistent: true,
       body: [
         h('div', { class: 'row wrap' },
-          h('span', { class: 'badge' }, `from ${p.scope}`),
+          mode === 'customize' ? h('span', { class: 'badge' }, `from ${p.scope}`) : h('span', { class: 'badge' }, `${this.scope} scope`),
           builtin ? h('span', { class: 'badge blue' }, `template for ${builtin}`) : null,
-          h('span', { class: 'hint' }, `Saving stores this copy in the ${this.scope} scope; it overrides the ${p.scope} version. Delete the copy later to go back.`)),
-        h('label', { class: 'field' }, h('span', null, 'Description'), desc),
+          mode === 'customize' ? h('span', { class: 'hint' }, `Saving stores this copy in the ${this.scope} scope; it overrides the ${p.scope} version. Delete the copy later to go back.`) : null),
+        h('div', { class: 'row', style: { gap: '10px', alignItems: 'flex-end' } },
+          h('label', { class: 'field', style: { flex: '0 0 260px' } }, h('span', null, 'Name'), name),
+          h('label', { class: 'field grow' }, h('span', null, 'Description'), desc)),
+        ref,
         h('label', { class: 'field' }, h('span', null, 'Prompt'), ta),
-        h('div', { class: 'hint' }, 'Available: $COMMENTS, $HISTORY, $DETAILS, $RESPONSE_FILE, $BRANCH, $BASE, $PROJECT_DIR, $SESSIONS / $CURRENT_STEERING (adapt), other $<NAME>_PROMPT. Steering is appended automatically.'),
+        h('div', { class: 'hint' }, 'Available: $COMMENTS, $HISTORY, $DETAILS, $RESPONSE_FILE, $COMPARE, $BRANCH, $BASE, $PROJECT_DIR, $SESSIONS / $CURRENT_STEERING (adapt), other $<NAME>_PROMPT. Steering is appended automatically. Agent comments: have the agent write {"comments": [{"file", "line", "endLine", "severity", "text"}]} to $RESPONSE_FILE.'),
       ],
-      buttons: [{ label: 'Cancel' }, {
-        label: `Save to ${this.scope}`, primary: true, onClick: async () => {
-          if (!ta.value.trim()) { toast('The prompt is empty', 'warn'); return false; }
-          this.prompts.push({ name: p.name, description: desc.value, content: ta.value });
+      buttons: [
+        { label: 'Cancel', onClick: async () => !changed() || await confirmDlg('Discard changes', 'Close the editor and discard your changes?', { danger: true, okLabel: 'Discard' }) ? undefined : false },
+        { label: mode === 'customize' ? `Save to ${this.scope}` : 'Save', busyLabel: 'Saving…', primary: true, onClick: async () => {
+          const n = sanitize(name.value);
+          if (!n) { toast('The prompt needs a name', 'warn'); name.focus(); return false; }
+          if (!ta.value.trim()) { toast('The prompt is empty', 'warn'); ta.focus(); return false; }
+          const clash = this.prompts.some((x, i) => i !== index && sanitize(x.name).toLowerCase() === n.toLowerCase());
+          if (clash) { toast(`A ${this.scope} prompt named ${varOf(n)} already exists`, 'warn'); return false; }
+          const entry = { ...(index >= 0 ? this.prompts[index] : {}), name: name.value.trim(), description: desc.value, content: ta.value };
+          if (index >= 0) this.prompts[index] = entry; else this.prompts.push(entry);
           this.dirty = true;
           await this.save();
-        },
-      }],
+        } },
+      ],
     });
+    setTimeout(() => (mode === 'new' ? name : ta).focus(), 0);
+    return dlg;
   }
 
   promptItem(p, i) {
-    const isOpen = this.open.has(i);
-    const toggle = () => { if (isOpen) this.open.delete(i); else this.open.add(i); this.draw(); };
     const builtin = BUILTIN[sanitize(p.name).toLowerCase()];
-    const head = h('div', { class: 'row', style: { cursor: 'pointer' }, onclick: toggle },
-      h('span', { class: 'muted', style: { width: '14px' } }, isOpen ? icon('chevronDown', 14) : icon('chevronRight', 14)),
-      h('span', { class: 'mono ellipsis' }, p.name ? varOf(p.name) : '(unnamed)'),
-      builtin ? h('span', { class: 'badge blue', title: `Template for ${builtin} (overrides the default)` }, builtin) : null,
-      h('span', { class: 'muted ellipsis grow', style: { fontSize: '12px' } }, p.description || ''),
-      h('button', { class: 'iconbtn', title: builtin ? 'Remove override (falls back to the default)' : 'Remove', onclick: (e) => {
-        e.stopPropagation();
-        this.prompts.splice(i, 1);
-        this.open = new Set([...this.open].filter(x => x !== i).map(x => (x > i ? x - 1 : x)));
-        this.setDirty(); this.draw();
-      } }, icon('trash')));
-    const item = h('div', { class: 'sitem' }, head);
-    if (isOpen) {
-      const ref = h('span', { class: 'mono muted', style: { fontSize: '11px' } }, `Insert with ${varOf(p.name)}`);
-      item.append(
-        h('input', { type: 'text', class: 'prompt-name', placeholder: 'name (letters, digits, _)', value: p.name || '', oninput: (e) => { p.name = e.target.value; ref.textContent = `Insert with ${varOf(p.name)}`; this.setDirty(); } }),
-        h('input', { type: 'text', placeholder: 'description', value: p.description || '', oninput: (e) => { p.description = e.target.value; this.setDirty(); } }),
-        h('textarea', { rows: builtin ? 16 : 9, placeholder: 'Prompt text… (may use $COMMENTS, $HISTORY, $DETAILS, $RESPONSE_FILE, other $X_PROMPT …)', value: p.content || '', spellcheck: 'false', style: { fontFamily: 'var(--mono)', fontSize: '12px' }, oninput: (e) => { p.content = e.target.value; this.setDirty(); } }),
-        ref);
-    }
-    return item;
+    return h('div', { class: 'sitem prompt-row', title: 'Click to edit', onclick: () => this.promptDialog({ mode: 'edit', p, index: i }) },
+      h('div', { class: 'row' },
+        h('span', { class: 'mono ellipsis' }, p.name ? varOf(p.name) : '(unnamed)'),
+        builtin ? h('span', { class: 'badge blue', title: `Template for ${builtin} (overrides the default)` }, builtin) : null,
+        h('span', { class: 'grow' }),
+        h('button', { class: 'iconbtn', title: 'Edit', onclick: (e) => { e.stopPropagation(); this.promptDialog({ mode: 'edit', p, index: i }); } }, icon('pencil')),
+        h('button', { class: 'iconbtn', title: builtin ? 'Remove override (falls back to the default)' : 'Remove', onclick: guard(async (e) => {
+          e.stopPropagation();
+          if (!await confirmDlg('Remove prompt', `Remove ${varOf(p.name)} from the ${this.scope} scope?${builtin ? ' The default template is used again.' : ''}`, { danger: true, okLabel: 'Remove' })) return;
+          this.prompts.splice(i, 1);
+          this.dirty = true;
+          await this.save();
+        }) }, icon('trash'))),
+      p.description ? h('div', { class: 'muted ellipsis', style: { fontSize: '12px' } }, p.description) : null);
   }
 
   async save() {

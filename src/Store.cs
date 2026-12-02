@@ -95,6 +95,11 @@ public sealed class Store(string dir)
         return output.OrderByDescending(s => s.S("updated"), StringComparer.Ordinal).ToList();
     }
 
+    /// Number for the next round: one past the highest existing one (rounds can be deleted, so not count + 1;
+    /// a reused number would overwrite or mix up the old round's files).
+    public static long NextRound(JsonNode session) =>
+        session["rounds"].Items().Select(r => r.L("n")).DefaultIfEmpty(0).Max() + 1;
+
     public string? ReadFile(string id, string name)
     {
         if (name.Contains('/') || name.Contains('\\') || name.Contains("..")) return null;

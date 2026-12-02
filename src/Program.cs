@@ -132,6 +132,8 @@ Environment: AGENTDESK_BIND, AGENTDESK_PORT, AGENTDESK_ALLOW_HOSTS (comma separa
         if (bind is not ("127.0.0.1" or "localhost" or "::1"))
             Console.WriteLine($"WARNING: listening on {bind} — anyone who can reach this port and knows the token can run commands as this user.");
         Console.WriteLine($"Open: {url}");
+        if (!app.ProjectSettingsTrusted())
+            Console.WriteLine($"NOTE: {app.ProjectSettingsPath} is not approved yet and is ignored; review it in the UI.");
         Console.WriteLine("(Ctrl+C to quit)");
         if (open) OpenBrowser(url, app.Settings().S("browserCommand"));
         web.WaitForShutdown();

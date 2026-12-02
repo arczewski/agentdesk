@@ -494,3 +494,28 @@ table.kv td:first-child { color: var(--fg3); white-space: nowrap; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .btn.busy { display: inline-flex; align-items: center; gap: 7px; opacity: .9; }
 .loading-block { display: flex; align-items: center; gap: 12px; padding: 28px 8px; color: var(--fg2); min-height: 120px; }
+
+/* ---------------------------------------------------------------- project settings approval */
+.trust-intro p { margin: 0 0 8px; line-height: 1.5; }
+.trust-h { margin: 14px 0 6px; font-weight: 600; font-size: 12.5px; }
+.trust-cmds td:first-child { white-space: nowrap; color: var(--fg2); vertical-align: top; }
+.trust-cmds td.mono { color: var(--red); white-space: pre-wrap; word-break: break-all; }
+.trust-file { max-height: 320px; overflow: auto; margin: 0; padding: 10px 12px; background: var(--bg0, #0b0d12); border: 1px solid var(--border); border-radius: 6px; font-family: var(--mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+#statusbar .it.trust-warn { color: var(--yellow); }
+
+/* ---------------------------------------------------------------- open-comment badges */
+.cbadge { display: inline-flex; align-items: center; gap: 3px; flex: none; height: 16px; padding: 0 5px 0 4px; margin-left: 6px; border-radius: 8px; background: var(--accent-soft); color: #c7d5ff; font-size: 10.5px; font-weight: 600; line-height: 1; vertical-align: 1px; }
+.cbadge svg { width: 11px; height: 11px; }
+.cbadge.triage { background: rgba(233, 196, 106, .16); color: #f0d68f; }
+.cbadge.folder { background: transparent; color: var(--fg3); font-weight: 500; }
+.tree-row .cb, .tab .cb { display: inline-flex; }
+.tree-row .cb:empty, .tab .cb:empty { display: none; }
+.tab .cbadge { margin-left: 4px; margin-right: 2px; }
+
+.sitem.prompt-row { cursor: pointer; gap: 2px; }
+.sitem.prompt-row:hover { border-color: var(--line2); }
+.comment .reply.agent { border-left-color: var(--accent); }
+
+textarea.session-raw { min-height: 52vh; font-size: 12px; white-space: pre; tab-size: 2; }
+.hint.ok { color: var(--green); }
+.hint.bad { color: var(--red); }

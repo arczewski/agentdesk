@@ -95,7 +95,7 @@ export function spinner(size = 14) {
   return h('span', { class: 'spin', style: { width: size + 'px', height: size + 'px' } });
 }
 
-export function modal({ title, body, buttons = [], wide = false, xwide = false, onClose, footLeft }) {
+export function modal({ title, body, buttons = [], wide = false, xwide = false, onClose, footLeft, persistent = false }) {
   const root = document.getElementById('modal-root');
   let closed = false;
   let busy = false;
@@ -128,9 +128,10 @@ export function modal({ title, body, buttons = [], wide = false, xwide = false, 
     h('div', { class: 'modal-head' }, title),
     h('div', { class: 'modal-body' }, body),
     buttons.length ? foot : null);
-  const back = h('div', { class: 'backdrop', onmousedown: (e) => { if (e.target === back) close(); } }, m);
+  // persistent: editors that would lose work close only via their buttons (no backdrop click / Esc)
+  const back = h('div', { class: 'backdrop', onmousedown: (e) => { if (e.target === back && !persistent) close(); } }, m);
   const onKey = (e) => {
-    if (e.key === 'Escape') { e.stopPropagation(); if (!busy) close(); }
+    if (e.key === 'Escape') { e.stopPropagation(); if (!busy && !persistent) close(); }
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       const p = buttons.find(b => b.primary);
       if (p) { e.preventDefault(); foot.querySelector('.btn.primary')?.click(); }

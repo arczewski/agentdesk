@@ -199,7 +199,7 @@ public static class Prompt
         {
             var c = comments[i];
             var who = c.S("author") == "agent" ? "agent finding accepted by the human" : "human reviewer";
-            s.Append($"\n### {i + 1}. {Loc(c)} [{who}]\n");
+            s.Append($"\n### {i + 1}. {Loc(c)} [{who}] (id: {c.S("id")})\n");
             var sn = Snippet(root, c);
             if (sn.Trim().Length > 0)
             {
