@@ -3,7 +3,7 @@
 
 import { icon } from './icons.js';
 import { h, api, S, app, toast, guard, clear, promptDlg, confirmDlg } from './util.js';
-import { renderComment, addCommentFlow, commentsFor } from './review.js';
+import { renderComment, addCommentFlow, commentsFor, commentNav } from './review.js';
 import { langFor, tokenize, initialState } from './highlight.js';
 
 // vim-style register shared by all editors
@@ -31,6 +31,7 @@ export class FileEditor {
     this.conflicted = false;
     this.saveBtn = h('button', { class: 'btn small', disabled: true, onclick: guard(() => this.save()), title: 'Save (Ctrl/Cmd+S)' }, 'Save');
     this.sideToggle = h('button', { class: 'btn small', title: 'Comments in this file', onclick: () => this.toggleSide() }, icon('review', 14), h('span', null, '0'));
+    this.nav = commentNav((d) => this.gotoComment(d), { showCount: false }); // the comments toggle next to it shows the count
     const toolbar = h('div', { class: 'toolbar' },
       h('span', { class: 'path grow', title: path }, path),
       this.modeEl,
@@ -38,7 +39,7 @@ export class FileEditor {
       h('button', { class: 'btn small', title: 'Show changes in this file', onclick: () => app.openDiff({ mode: 'auto', path: this.path }) }, 'Diff'),
       h('button', { class: 'btn small', title: 'Go to line (Ctrl/Cmd+G)', onclick: () => this.gotoPrompt() }, 'Go to…'),
       h('button', { class: 'btn small', title: 'Reload from disk', onclick: guard(() => this.reload(true)) }, icon('refresh')),
-      this.sideToggle, this.saveBtn);
+      this.sideToggle, this.nav.el, this.saveBtn);
     this.gutterLines = h('pre', { class: 'ed-lines' });
     this.markers = h('div');
     this.plus = h('div', { class: 'hover-plus' }, '+');
@@ -427,6 +428,17 @@ export class FileEditor {
       }, list.length > 1 ? String(list.length) : '●'));
     }
     this.sideToggle.lastChild.textContent = String(cs.length);
+    this.nav.setCount(byLine.size);
+  }
+
+  /** Move the cursor to the previous (-1) / next (+1) commented line; wraps around. */
+  gotoComment(delta) {
+    const cs = commentsFor(this.path).filter(c => c.side !== 'old' && c.line > 0).sort((a, b) => a.line - b.line);
+    if (!cs.length) return;
+    const cur = this.currentLines()[0];
+    const c = delta > 0 ? cs.find(x => x.line > cur) || cs[0] : [...cs].reverse().find(x => x.line < cur) || cs[cs.length - 1];
+    this.goto(c.line, c.endLine);
+    if (!this.side.classList.contains('hidden')) this.flashComment(c.id);
   }
 
   renderSide() {

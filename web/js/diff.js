@@ -2,7 +2,7 @@
 
 import { icon } from './icons.js';
 import { h, S, app, clear, guard, lsGet, lsSet } from './util.js';
-import { renderComment, addCommentFlow, commentsFor } from './review.js';
+import { renderComment, addCommentFlow, commentsFor, commentNav } from './review.js';
 import { langFor, tokenize, initialState } from './highlight.js';
 
 /** Syntax tokens for each line of a hunk; old and new sides keep their own tokenizer state. */
@@ -82,10 +82,12 @@ export class DiffView {
     this.el = h('div', { class: 'editor' });
     this.modeBtn = h('button', { class: 'btn small', onclick: () => { this.mode = this.mode === 'unified' ? 'split' : 'unified'; lsSet(this.modeKey, this.mode); this.modeBtn.textContent = this.modeLabel(); this.render(); } }, this.modeLabel());
     this.body = h('div', { class: `diff ${commentable ? 'commentable' : ''}` });
+    this.nav = commentNav((d) => this.gotoComment(d));
     this.toolbar = h('div', { class: 'toolbar', style: bare ? { display: 'none' } : {} },
       h('span', { class: 'path grow' }, title || ''),
       subtitle ? h('span', { class: 'muted', style: { fontSize: '12px' } }, subtitle) : null,
       commentable ? h('span', { class: 'hint' }, 'click a line number to comment') : null,
+      commentable ? this.nav.el : null,
       this.modeBtn,
       h('button', { class: 'btn small', onclick: guard(() => this.refresh()) }, icon('refresh', 14), 'Refresh'));
     this.el.append(this.toolbar, this.body);
@@ -109,6 +111,37 @@ export class DiffView {
     if (!this.files.length) { this.body.append(h('div', { class: 'diff-empty' }, 'No changes.')); return; }
     for (const f of this.files) this.body.append(this.renderFile(f));
     this.body.scrollTop = st;
+    this.nav.setCount(this.body.querySelectorAll('.comment[data-cid]').length);
+  }
+
+  /** Comments shown in the diff, top to bottom (skips folded files). */
+  commentEls() { return [...this.body.querySelectorAll('.comment[data-cid]')].filter(e => e.offsetParent); }
+
+  /** Scroll so `el` sits a little below the top (with the code it is about above it) and flash it. */
+  showComment(el) {
+    const y = el.getBoundingClientRect().top - this.body.getBoundingClientRect().top;
+    this.body.scrollTop += y - Math.min(120, this.body.clientHeight / 3);
+    el.classList.add('flash');
+    setTimeout(() => el.classList.remove('flash'), 1200);
+  }
+
+  /** Previous (-1) / next (+1) comment relative to the scroll position; wraps around. */
+  gotoComment(delta) {
+    const els = this.commentEls();
+    if (!els.length) return;
+    const top = this.body.getBoundingClientRect().top, mark = Math.min(120, this.body.clientHeight / 3);
+    const ys = els.map(e => e.getBoundingClientRect().top - top);
+    let i;
+    if (delta > 0) { i = ys.findIndex(y => y > mark + 4); if (i < 0) i = 0; }
+    else { i = -1; ys.forEach((y, k) => { if (y < mark - 4) i = k; }); if (i < 0) i = els.length - 1; }
+    this.showComment(els[i]);
+  }
+
+  /** After opening: bring the first open comment (else the first comment) into view. */
+  firstComment() {
+    const els = this.commentEls();
+    const c = els.find(e => /\bst-(open|pending|accepted)\b/.test(e.className)) || els[0];
+    if (c) this.showComment(c);
   }
 
   renderFile(f) {

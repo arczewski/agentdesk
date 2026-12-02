@@ -193,12 +193,14 @@ export class CompareView {
         h('span', { class: 'del' }, (dots === 3 ? oldRef : from).slice(0, 12)), ' → ', h('span', { class: 'add' }, to || 'working tree')),
       h('button', { class: `btn small rv-btn ${reviewedState(f)}`, title: reviewedState(f) === 'yes' ? 'Marked as reviewed. Click to undo' : 'Mark as reviewed and go to the next file to review', onclick: guard(() => this.toggleReviewed(f)) },
         icon('check', 13), reviewedState(f) === 'yes' ? 'Reviewed' : reviewedState(f) === 'stale' ? 'Changed. Mark reviewed' : 'Mark reviewed'),
+      this.diff.nav.el,
       h('button', { class: 'btn small', onclick: () => this.diff.toggleMode() }, 'Unified / Side by side'),
       h('button', { class: 'iconbtn', title: 'Previous file', disabled: idx <= 0, onclick: () => this.move(-1) }, icon('arrowUp')),
       h('button', { class: 'iconbtn', title: 'Next file', disabled: idx >= order.length - 1, onclick: () => this.move(1) }, icon('arrowDown')),
       !to && f.status !== 'D' ? h('button', { class: 'btn small', onclick: () => app.openFile(f.path) }, 'Open file') : null);
     this.right.append(head, this.diff.el);
     await this.diff.refresh();
+    this.diff.firstComment();
   }
 }
 

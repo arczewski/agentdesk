@@ -22,9 +22,14 @@ When you are done, write your findings as JSON to this file (create or overwrite
 $RESPONSE_FILE
 
 Use exactly this format:
-{"summary": "<short overall assessment>", "comments": [{"file": "<path relative to the repository root>", "line": <line number in the current version>, "endLine": <optional last line of the range>, "severity": "high|medium|low", "text": "<finding and suggested fix>"}]}
+{"summary": "<short overall assessment>", "comments": [{"file": "<path relative to the repository root>", "line": <line number in the current version>, "endLine": <optional last line of the range>, "severity": "high|medium|low", "text": "🤖 <finding and suggested fix>\n\n-------------------\n🤖 AI Reviewed"}]}
 
 Write one entry per finding, anchored to the most relevant line (use endLine for a range). Each entry appears as a comment on that file and line for the human to accept or reject.
+
+Every comment "text" must have exactly this layout (newlines written as \n inside the JSON string):
+- it starts with the robot emoji 🤖 and a space, followed by the finding and the suggested fix;
+- then an empty line and a line of dashes: -------------------
+- and as the last line: 🤖 AI Reviewed
 
 Do not modify any source files during a review.
 """;

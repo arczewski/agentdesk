@@ -274,6 +274,12 @@ label.chk { display: inline-flex; align-items: center; gap: 6px; cursor: pointer
 .comment.st-rejected, .comment.st-resolved { opacity: .65; }
 .comment.st-resolved::before { background: var(--fg3); }
 .comment.flash { box-shadow: 0 0 0 2px var(--accent-ring); }
+.cnav { display: inline-flex; align-items: center; gap: 2px; padding: 0 2px 0 6px; border: 1px solid var(--line); border-radius: 6px; color: var(--fg2); font-size: 12px; height: 24px; }
+.cnav.arrows { padding: 0 2px; }
+.cnav .cnav-n { margin: 0 2px 0 3px; min-width: 8px; }
+.cnav .iconbtn { width: 22px; height: 22px; }
+.cnav.none { opacity: .45; }
+.cnav.none .iconbtn { pointer-events: none; }
 .comment .chead { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--fg3); margin-bottom: 4px; flex-wrap: wrap; }
 .comment .chead .loc { font-family: var(--mono); cursor: pointer; color: var(--accent); }
 .comment .chead .loc:hover { text-decoration: underline; }

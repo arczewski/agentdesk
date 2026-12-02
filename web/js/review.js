@@ -63,6 +63,17 @@ async function updateComment(c, patch) {
   await api('/api/comment/update', { sessionId: S.session.id, id: c.id, ...patch });
 }
 
+/** Toolbar control "[💬 n] [↑] [↓]" (or just the arrows): jump to the previous / next comment in a file view. Returns { el, setCount }. */
+export function commentNav(onMove, { showCount = true } = {}) {
+  const count = h('span', { class: 'cnav-n' }, '0');
+  const el = h('span', { class: `cnav ${showCount ? '' : 'arrows'}`, title: 'Comments in this view' }, showCount ? icon('review', 13) : null, showCount ? count : null,
+    h('button', { class: 'iconbtn', title: 'Previous comment', onclick: () => onMove(-1) }, icon('chevronUp', 14)),
+    h('button', { class: 'iconbtn', title: 'Next comment', onclick: () => onMove(1) }, icon('chevronDown', 14)));
+  const setCount = (n) => { count.textContent = String(n); el.classList.toggle('none', !n); };
+  setCount(0);
+  return { el, setCount };
+}
+
 export function renderComment(c, { onLoc } = {}) {
   const [lbl, color] = statusLabel[c.status] || [c.status, ''];
   const g = (fn) => guard(fn);
@@ -509,7 +520,7 @@ export class ReviewPanel {
     }
     if (!shown.length) clist.append(h('div', { class: 'pad muted' }, comments.length ? 'No comments match the filter.' : 'No comments yet. Click a line number in a file or diff to add one.'));
     for (const [file, list] of byFile) {
-      clist.append(h('div', { class: 'list-row', style: { fontWeight: 600, fontSize: '12px' }, onclick: () => file !== '(general)' && app.openFile(file) }, h('span', { class: 'path grow' }, file)));
+      clist.append(h('div', { class: 'list-row', style: { fontWeight: 600, fontSize: '12px' }, title: 'Open the file at its first comment', onclick: () => file !== '(general)' && app.openFile(file, (list.find(c => c.line > 0) || {}).line) }, h('span', { class: 'path grow' }, file)));
       list.forEach(c => clist.append(renderComment(c)));
     }
     body.append(section(`Comments (${comments.length})`, clist, {
