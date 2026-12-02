@@ -134,6 +134,9 @@ Do not modify any other files.
             ["theme"] = "dark",
             ["vimMode"] = true,
             ["syntaxHighlight"] = true,
+            // Merge requests: "off", "glab" (GitLab via the glab CLI) or "forgejo" (Forgejo REST API).
+            ["forgeCli"] = "off",
+            ["forgeRemote"] = "",
             // Space-separated key combos per action; "Mod" = Cmd on macOS, Ctrl elsewhere; "none" disables.
             ["shortcuts"] = new JsonObject
             {
@@ -146,6 +149,8 @@ Do not modify any other files.
                 ["save"] = "Mod+S",
                 ["gotoLine"] = "Mod+G",
                 ["commentLine"] = "Mod+Shift+M",
+                ["prevChange"] = "F8",
+                ["nextChange"] = "F9",
                 ["closeTab"] = "Alt+W",
                 ["splitRight"] = "Mod+\\",
                 ["splitDown"] = "Mod+Shift+\\",

@@ -111,6 +111,23 @@ app-like window without browser chrome, set **Settings → Browser command** to 
   `$COMPARE_FROM` / `$COMPARE_TO`) saying what is compared with what, the git
   command to see it and the changed files. Open it from Source control → ⋯ →
   Compare, branch/commit right-click menus, or the Review panel ("Change…").
+- **Merge requests**: link a review session to a merge request of the project
+  (*Link merge request…* lists the open ones; the one from the checked-out branch
+  comes first) and post comments to it: **Push accepted** posts every accepted
+  finding not posted yet, **Push to !N** on a comment posts that one. Comments go
+  on their file and line when the line is part of the MR diff, otherwise as a
+  general comment naming `file:line`. Choose the host in Settings → Merge requests
+  (user or project scope): **GitLab** uses the `glab` CLI and its login
+  (`glab auth login`); **Forgejo** uses its REST API with `FORGEJO_TOKEN` (or
+  `BERG_TOKEN`) from the environment, else the HTTPS credentials git has stored for
+  the host. The host and project come from the review folder's `origin` remote (or
+  the remote set in `forgeRemote`). berg is not supported: it is archived and
+  cannot post comments non-interactively.
+- **Navigation**: ↑/↓ in a file or diff toolbar move between comments in that
+  file; ‹ / › on a comment go to the previous / next open comment of the session
+  in any file. **F8 / F9** jump to the previous / next block of changes in a diff;
+  in the compare view they continue into the previous / next file. (On a Mac
+  keyboard press fn+F8 / fn+F9, unless F-keys are set to standard function keys.)
 - **Implementation mode**: popup for task details → implementation session →
   run; continue with extra instructions; review it afterwards.
 - **Adapt / Improve**: analyses the last N sessions (default 10) and asks the
@@ -169,6 +186,8 @@ Everything is editable in the Settings tab (or as raw JSON).
   "historyMaxChars": 12000,
   "adaptSessionCount": 10,
   "baseBranch": "",
+  "forgeCli": "off",
+  "forgeRemote": "",
   "shell": ["/bin/sh", "-c"],
   "interactiveShell": ["/bin/zsh", "-l"],
   "browserCommand": ""
@@ -245,6 +264,8 @@ If no file is written, the cleaned terminal output is used as the response.
   outside the app (pull, checkout, someone else's edit) is ignored again until re-approved. Saves you
   make in the UI keep the approval. Saving project settings is refused while the file on disk is
   unapproved, and approval can be revoked in Settings → Project.
+- Merge requests: `glab` is run as an argv (no shell). Forgejo credentials are sent only to the host
+  of the review folder's git remote, the same host git itself authenticates to.
 - Substituted values are quoted for the shell they land in (POSIX, PowerShell, cmd). On PowerShell
   they are also escaped for the native program's argv parser (PowerShell 5.1 does not escape `"`).
 

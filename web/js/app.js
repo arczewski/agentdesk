@@ -344,6 +344,45 @@ app.openCompare = async (spec = {}, path = '') => {
     if (v.usesSidebar() && (currentView !== 'review' || document.getElementById('sidebar').classList.contains('hidden'))) app.showView('review');  // its file list lives there
   } catch (e) { errToast(e); }
 };
+/**
+ * ← / → on a comment: the previous / next comment of the session, in any file (order: file, then line).
+ * Walks the active comments (open, needs triage, accepted) plus the one it starts from; wraps around.
+ */
+app.gotoSessionComment = async (c, delta) => {
+  const active = ['open', 'pending', 'accepted'];
+  const all = (S.session?.comments || []).filter(x => x.file && (x.id === c.id || active.includes(x.status)))
+    .sort((a, b) => a.file.localeCompare(b.file) || (a.side === 'old') - (b.side === 'old') || (a.line || 0) - (b.line || 0) || (a.created || '').localeCompare(b.created || ''));
+  const i = all.findIndex(x => x.id === c.id);
+  if (i < 0) return;
+  // skip comments on files that are gone (and not shown as deleted in the session's changes)
+  const changed = new Set((views.review.changes?.files || []).map(f => f.path));
+  for (let k = 1; k < all.length; k++) {
+    const n = all[(i + k * delta + k * all.length) % all.length];
+    if (!changed.has(n.file)) {
+      const st = await api(`/api/fs/stat?${qs({ path: n.file })}`).catch(() => ({ exists: false }));
+      if (!st.exists) continue;
+    }
+    await app.revealComment(n);
+    return;
+  }
+  toast('No other open comments', 'info', 1500);
+};
+
+/** Open the file of comment `c` and bring the comment into view: in the compare view when the file is part of the session's changes (unless a file editor is in front), else in the editor. */
+app.revealComment = async (c) => {
+  const front = activeRec()?.obj;
+  const spec = S.sessionCompare;
+  const inChanges = spec && (views.review.changes?.files || []).some(f => f.path === c.file);
+  if (inChanges && !(front instanceof FileEditor)) {
+    await app.openCompare(spec, c.file);
+    const cv = activeRec()?.obj;
+    if (cv instanceof CompareView && await cv.revealComment(c.file, c.id)) return;
+  }
+  await app.openFile(c.file, c.side === 'old' ? 0 : c.line, c.endLine);
+  const ed = activeEditor();
+  if (ed && ed.path === c.file) ed.revealComment(c);
+};
+
 /** The Review panel learned (or changed) the session's comparison: compare tabs decide again where their file list goes. */
 app.syncCompareTabs = () => { for (const t of allTabs()) if (t.obj instanceof CompareView) { t.obj.syncLayout(); markCompareSelection(t.obj.spec, t.obj.selected); } };
 app.updateCompareTab = (v) => { if (v.tabRec) v.tabRec.tabEl.querySelector('.t').textContent = v.title(); rememberCompare(v.spec); };
@@ -587,6 +626,7 @@ app.applyUiSettings = () => {
   app.applyTheme(S.settings?.merged?.theme);
   for (const t of allTabs()) if (t.obj instanceof FileEditor) t.obj.applySettings();
   if (S.state) welcome();
+  if (views.review && currentView === 'review') views.review.render(false).catch(() => {});  // e.g. merge requests switched on
   const fs = Number(S.settings?.merged?.editorFontSize) || 13;
   document.documentElement.style.setProperty('--ed-font', `${fs}px`);
   document.documentElement.style.setProperty('--ed-lh', `${Math.round(fs * 1.45)}px`);
@@ -701,6 +741,8 @@ const SHORTCUT_HANDLERS = {
   save: () => activeEditor()?.save(),
   gotoLine: () => activeEditor()?.gotoPrompt(),
   commentLine: () => activeEditor()?.commentSelection(),
+  prevChange: () => activeRec()?.obj?.gotoChange?.(-1),
+  nextChange: () => activeRec()?.obj?.gotoChange?.(1),
   closeTab: () => activeRec() && closeTabRec(activeRec()),
   splitRight: () => splitActive('row'),
   splitDown: () => splitActive('column'),

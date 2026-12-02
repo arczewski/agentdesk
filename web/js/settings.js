@@ -6,6 +6,7 @@ import { ACTIONS, comboFromEvent, pretty } from './keys.js';
 
 const CONTEXTS = ['review', 'fix', 'implement', 'adapt'];
 const THEMES = [['dark', 'Dark (default)'], ['blue', 'Blue'], ['purple', 'Dark purple'], ['light', 'Light'], ['wireframe', 'Wireframe'], ['terminal', 'Terminal (green phosphor)']];
+const FORGES = [['off', 'Off'], ['glab', 'GitLab (glab CLI)'], ['forgejo', 'Forgejo (REST API)']];
 const HOOK_EVENTS = ['pre-review', 'post-review', 'pre-fix', 'post-fix', 'pre-implement', 'post-implement', 'pre-adapt',
   'pre-commit', 'post-commit', 'pre-push', 'post-push', 'pre-merge', 'pre-rebase'];
 
@@ -252,6 +253,15 @@ export class SettingsView {
     this.el.append(h('h3', null, 'Keyboard shortcuts'),
       h('div', { class: 'hint', style: { marginBottom: '8px' } }, 'Combos like Mod+P, Ctrl+, or Alt+Shift+W ("Mod" = ⌘ on macOS, Ctrl elsewhere). Several combos per action: separate with spaces. "none" disables. Use Record and press the keys.'),
       h('div', { class: 'grid' }, Object.entries(ACTIONS).flatMap(([a, label]) => [h('label', null, label), this.shortcut(a)])));
+
+    // ---- merge requests
+    this.el.append(h('h3', null, 'Merge requests'), h('div', { class: 'grid' },
+      h('label', null, 'Git host'), h('div', null, this.choice(['forgeCli'], FORGES),
+        h('div', { class: 'hint' }, 'Link a review session to a merge request and post comments to it. Set it in the User scope for every project, or per project. ',
+          'GitLab uses the glab CLI and its login (glab auth login). Forgejo uses its REST API with FORGEJO_TOKEN (or BERG_TOKEN) from the environment, else the HTTPS credentials git has stored for the host. ',
+          '(berg is archived and cannot post comments non-interactively.)')),
+      h('label', null, 'Remote'), h('div', null, this.text(['forgeRemote'], { ph: 'origin (else the first remote)' }),
+        h('div', { class: 'hint' }, 'The host and project are read from this git remote of the review folder.'))));
 
     // ---- general
     this.el.append(h('h3', null, 'General'), h('div', { class: 'grid' },

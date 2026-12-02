@@ -441,6 +441,13 @@ export class FileEditor {
     if (!this.side.classList.contains('hidden')) this.flashComment(c.id);
   }
 
+  /** Bring comment `c` into view: its line, and the card in the comments panel. */
+  revealComment(c) {
+    if (c.line > 0 && c.side !== 'old') this.goto(c.line, c.endLine);
+    this.showSide(true);
+    this.flashComment(c.id);
+  }
+
   renderSide() {
     const cs = commentsFor(this.path);
     clear(this.side).append(h('div', { class: 'side-head' }, h('span', { class: 'grow' }, `Comments in this file (${cs.length})`),

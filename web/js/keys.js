@@ -13,6 +13,8 @@ export const ACTIONS = {
   save: 'Save file',
   gotoLine: 'Go to line',
   commentLine: 'Comment on current line(s)',
+  prevChange: 'Previous change (diff / compare)',
+  nextChange: 'Next change (diff / compare)',
   closeTab: 'Close editor tab',
   splitRight: 'Split editor right',
   splitDown: 'Split editor down',

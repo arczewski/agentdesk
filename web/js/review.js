@@ -74,6 +74,97 @@ export function commentNav(onMove, { showCount = true } = {}) {
   return { el, setCount };
 }
 
+// ------------------------------------------------------------------ merge requests
+
+/** "!12" (GitLab) / "#12" (Forgejo). */
+export function mrLabel(mr) { return mr ? `${mr.kind === 'glab' ? '!' : '#'}${mr.id}` : ''; }
+
+/** Whether comment `c` was already posted to the merge request linked now. */
+export function pushedHere(c) { return !!(S.session?.mr && c.pushed && c.pushed.key === S.session.mr.key); }
+
+/** Accepted findings not on the linked merge request yet. */
+export function unpushedAccepted(s = S.session) { return (s?.comments || []).filter(c => c.status === 'accepted' && !pushedHere(c)); }
+
+/** Post comments to the linked merge request: `ids`, or every accepted one not pushed yet. */
+export async function pushToMr(ids = null) {
+  const s = S.session;
+  if (!s?.mr) { await linkMrDialog(); if (!S.session?.mr) return; }
+  const r = await api('/api/forge/push', ids ? { sessionId: s.id, ids } : { sessionId: s.id });
+  const where = `${mrLabel(S.session.mr)}`;
+  const parts = [r.inline ? `${r.inline} on their lines` : '', r.general ? `${r.general} as general comments (line not in the MR diff)` : ''].filter(Boolean).join(', ');
+  if (r.pushed) toast(`Posted ${r.pushed} comment${r.pushed === 1 ? '' : 's'} to ${where}${parts ? `: ${parts}` : ''}`, 'ok', 6000);
+  if ((r.failed || []).length) {
+    const byId = new Map((S.session.comments || []).map(c => [c.id, c]));
+    modal({
+      title: `${r.failed.length} comment${r.failed.length === 1 ? '' : 's'} not posted`, wide: true,
+      body: h('div', { class: 'col' }, r.failed.map(f => h('div', { class: 'item' },
+        h('div', { class: 'mono', style: { fontSize: '12px' } }, byId.get(f.id) ? loc(byId.get(f.id)) : f.id),
+        h('div', { class: 'warn', style: { whiteSpace: 'pre-wrap' } }, f.error)))),
+      buttons: [{ label: 'Close', primary: true }],
+    });
+  }
+  await loadActiveSession();
+}
+
+/** Pick an open merge request of this project (or type its number) and link it to the active session. */
+export async function linkMrDialog() {
+  const s = S.session;
+  if (!s) return;
+  const list = h('div', { class: 'mr-list' }, h('div', { class: 'row muted' }, spinner(14), 'Loading open merge requests…'));
+  const idIn = h('input', { type: 'text', placeholder: 'number, e.g. 42', style: { width: '140px' }, value: s.mr ? String(s.mr.id) : '',
+    onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); dlg.buttons[1].click(); } } });
+  let dlg;
+  const link = async (id) => {
+    const n = String(id).trim().replace(/^[!#]/, '');
+    if (!/^\d+$/.test(n)) throw new Error('Enter the merge request number');
+    const r = await api('/api/forge/link', { sessionId: s.id, id: Number(n) });
+    toast(`Linked ${mrLabel(r.mr)} ${r.mr.title}`, 'ok');
+    await loadActiveSession();
+  };
+  dlg = modal({
+    title: 'Link merge request', wide: true,
+    body: h('div', { class: 'col' }, list,
+      h('div', { class: 'row', style: { marginTop: '6px' } }, h('span', { class: 'muted' }, 'Or by number'), idIn)),
+    footLeft: s.mr ? h('button', { class: 'btn danger', onclick: guard(async () => {
+      await api('/api/forge/link', { sessionId: s.id, id: 0 }); toast('Merge request unlinked', 'ok'); dlg.close(); await loadActiveSession();
+    }) }, 'Unlink') : null,
+    buttons: [{ label: 'Cancel' }, { label: 'Link', primary: true, busyLabel: 'Linking…', onClick: () => link(idIn.value) }],
+  });
+  try {
+    const r = await api('/api/forge/mrs');
+    const items = (r.items || []).slice().sort((a, b) => (b.source === r.branch) - (a.source === r.branch));
+    const pre = (r.kind === 'glab' ? '!' : '#');
+    clear(list).append(h('div', { class: 'muted', style: { fontSize: '12px' } }, `${r.host}/${r.project} · remote ${r.remote} · ${items.length} open`),
+      items.length ? null : h('div', { class: 'muted pad' }, 'No open merge requests.'),
+      ...items.map(m => h('div', {
+        class: `list-row mr-row ${s.mr && s.mr.id === m.id ? 'sel' : ''}`, title: m.url,
+        onclick: guard(async () => { await link(m.id); dlg.close(); }),
+      },
+        h('span', { class: 'mono muted' }, pre + m.id),
+        h('span', { class: 'ellipsis grow' }, m.title),
+        m.draft ? h('span', { class: 'badge' }, 'draft') : null,
+        m.source === r.branch ? h('span', { class: 'badge green', title: 'Its source branch is the checked-out branch' }, 'this branch') : null,
+        h('span', { class: 'mono muted', style: { fontSize: '11px' } }, `${m.source} → ${m.target}`),
+        m.author ? h('span', { class: 'muted', style: { fontSize: '11px' } }, m.author) : null)));
+  } catch (e) {
+    clear(list).append(h('div', { class: 'warn', style: { whiteSpace: 'pre-wrap' } }, e.message));
+  }
+}
+
+/** The session's merge request row: link, push accepted, change. */
+function mrRow(s) {
+  const todo = unpushedAccepted(s).length;
+  if (!s.mr) return h('div', { class: 'row wrap' }, h('button', { class: 'btn small', title: 'Link this review to a merge request to post comments to it', onclick: guard(linkMrDialog) }, icon('mergeRequest', 13), 'Link merge request…'));
+  const done = (s.comments || []).filter(pushedHere).length;
+  return h('div', { class: 'col', style: { gap: '4px' } },
+    h('div', { class: 'row mr-link' }, icon('mergeRequest', 13),
+      h('a', { href: s.mr.url, target: '_blank', rel: 'noopener', class: 'ellipsis grow', title: `${s.mr.title}\n${s.mr.source} → ${s.mr.target}\n${s.mr.url}` }, `${mrLabel(s.mr)} ${s.mr.title}`),
+      h('button', { class: 'iconbtn', title: 'Change or unlink', onclick: guard(linkMrDialog) }, icon('pencil', 13))),
+    h('div', { class: 'row wrap' },
+      h('button', { class: 'btn small', disabled: !todo, title: todo ? 'Post every accepted finding not on the merge request yet' : 'No accepted comments left to post', onclick: guard(() => pushToMr()) }, icon('push', 13), `Push accepted (${todo})`),
+      done ? h('span', { class: 'muted', style: { fontSize: '12px' } }, `${done} posted`) : null));
+}
+
 export function renderComment(c, { onLoc } = {}) {
   const [lbl, color] = statusLabel[c.status] || [c.status, ''];
   const g = (fn) => guard(fn);
@@ -111,19 +202,27 @@ export function renderComment(c, { onLoc } = {}) {
         await api('/api/comment/delete', { sessionId: S.session.id, id: c.id });
     }));
   }
+  const inSession = !!(S.session && S.session.comments?.some(x => x.id === c.id));
+  if (inSession && S.session.mr && c.status !== 'rejected') {
+    if (pushedHere(c)) acts.push(h('a', { class: 'badge green', href: c.pushed.url || S.session.mr.url, target: '_blank', rel: 'noopener', title: `Posted ${c.pushed.mode === 'inline' ? 'on its line' : 'as a general comment'} ${c.pushed.at ? new Date(c.pushed.at).toLocaleString() : ''}` }, `on ${mrLabel(S.session.mr)}`));
+    else acts.push(btn([icon('push', 13), `Push to ${mrLabel(S.session.mr)}`], () => pushToMr([c.id])));
+  }
+  const nav = inSession && c.file ? h('span', { class: 'cnav-x' },
+    h('button', { class: 'iconbtn', title: 'Previous comment (any file)', onclick: guard((e) => { e.stopPropagation(); return app.gotoSessionComment(c, -1); }) }, icon('chevronLeft', 13)),
+    h('button', { class: 'iconbtn', title: 'Next comment (any file)', onclick: guard((e) => { e.stopPropagation(); return app.gotoSessionComment(c, 1); }) }, icon('chevronRight', 13))) : null;
   return h('div', { class: `comment ${c.author === 'agent' ? 'agent' : ''} st-${c.status}`, dataset: { cid: c.id } },
     h('div', { class: 'chead' },
       h('span', { class: `badge ${c.author === 'agent' ? 'purple' : 'blue'}` }, c.author === 'agent' ? 'agent' : 'you'),
       c.severity ? h('span', { class: `badge ${c.severity === 'high' ? 'red' : c.severity === 'medium' ? 'yellow' : ''}` }, c.severity) : null,
       h('span', { class: `badge ${color}` }, lbl),
       c.file ? h('span', { class: 'loc', title: 'Open', onclick: onLoc || (() => app.openFile(c.file, c.line, c.endLine)) }, loc(c)) : null,
-      h('span', { class: 'muted' }, `round ${c.round || 1}`)),
+      h('span', { class: 'muted' }, `round ${c.round || 1}`), nav),
     h('div', { class: 'ctext' }, c.text),
     (c.replies || []).map(r => h('div', { class: `reply ${r.author === 'agent' ? 'agent' : ''}` },
       h('b', null, r.author === 'user' ? 'you' : r.author === 'agent' ? `agent${r.round ? ` (round ${r.round})` : ''}` : r.author),
       r.status ? h('span', { class: `badge ${r.status === 'fixed' ? 'green' : 'yellow'}`, style: { marginLeft: '6px' } }, r.status) : null,
       h('span', null, ': ' + r.text))),
-    S.session && S.session.comments?.some(x => x.id === c.id) ? h('div', { class: 'cacts' }, acts) : null);
+    inSession ? h('div', { class: 'cacts' }, acts) : null);
 }
 
 // ------------------------------------------------------------------ sessions
@@ -446,6 +545,7 @@ export class ReviewPanel {
           : h('button', { class: 'btn review primary', onclick: guard(() => runAction('review')) }, (s.rounds || []).some(r => r.action === 'review') ? [icon('play', 14), 'Re-review'] : [icon('play', 14), 'Review']),
         h('button', { class: 'btn fix', onclick: guard(() => runAction('fix')), title: 'Send open comments + accepted findings to the agent to fix' }, icon('pencil', 14), `Fix (${fixable})`),
         s.kind === 'implement' ? h('button', { class: 'btn review', onclick: guard(() => runAction('review')) }, 'Review') : null),
+      s.kind !== 'adapt' && S.settings?.merged?.forgeCli && S.settings.merged.forgeCli !== 'off' ? mrRow(s) : null,
       h('div', { class: 'row wrap' },
         h('button', { class: 'btn small', onclick: () => app.openSession(s.id) }, 'History & details'),
         s.status !== 'closed'

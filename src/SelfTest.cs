@@ -31,6 +31,7 @@ public static class SelfTest
             ("settings merge + legacy migration", Merge),
             ("prompt snippet", Snippet),
             ("prompt history: comments + replies only", History),
+            ("merge request remotes", Remotes),
             ("pty echo + exit code", PtyEcho),
         };
         foreach (var (name, body) in tests)
@@ -179,6 +180,19 @@ public static class SelfTest
     static void Snippet()
     {
         Eq(Prompt.SnippetFromText("a\nb\nc\nd\ne\n", 3, 3), "     1 | a\n     2 | b\n>    3 | c\n     4 | d\n     5 | e\n", "snippet with marker");
+    }
+
+    static void Remotes()
+    {
+        string R(string url) => Forge.ParseRemote("o", url) is { } r ? $"{r.Scheme}://{r.Host} {r.Project}" : "null";
+        Eq(R("https://git.example.net/me/repo.git"), "https://git.example.net me/repo", "https");
+        Eq(R("https://user:secret@gitlab.example.com:8443/group/sub/repo"), "https://gitlab.example.com:8443 group/sub/repo", "port, userinfo dropped");
+        Eq(R("git@gitlab.com:group/repo.git"), "https://gitlab.com group/repo", "scp-like ssh");
+        Eq(R("ssh://git@code.example.org:2222/me/repo.git"), "https://code.example.org me/repo", "ssh port is not the web port");
+        Eq(R("/local/path/repo"), "null", "local path");
+        Eq(R("https://host/../x"), "null", "no dot segments");
+        Eq(Forge.KindOf(JsonNode.Parse("""{"forgeCli":"berg"}""")!), "forgejo", "berg means Forgejo");
+        Eq(Forge.KindOf(JsonNode.Parse("""{"forgeCli":""}""")!), "", "off");
     }
 
     static void History()

@@ -137,6 +137,49 @@ export class DiffView {
     this.showComment(els[i]);
   }
 
+  /** Starts of the blocks of changed lines, top to bottom (skips folded files). */
+  changeEls() { return [...this.body.querySelectorAll('tr.chg')].filter(e => e.offsetParent); }
+
+  /**
+   * Previous (-1) / next (+1) block of changes relative to the scroll position (F8 / F9).
+   * Returns false when there is none in that direction (the compare view then moves to another file);
+   * `wrap` goes around instead.
+   */
+  gotoChange(delta, { wrap = true } = {}) {
+    const els = this.changeEls();
+    if (!els.length) return false;
+    const top = this.body.getBoundingClientRect().top, mark = Math.min(120, this.body.clientHeight / 3);
+    const ys = els.map(e => e.getBoundingClientRect().top - top);
+    // step from the block shown last while the view has not been scrolled since (it may sit above the mark
+    // when the view cannot scroll that far); otherwise go by position. At the very top nothing counts as seen.
+    const last = this.lastChg && this.lastChg.st === this.body.scrollTop ? els.indexOf(this.lastChg.el) : -1;
+    const lo = this.body.scrollTop === 0 ? -Infinity : mark + 4;
+    let i;
+    if (last >= 0) i = last + delta < els.length ? last + delta : -1;
+    else if (delta > 0) i = ys.findIndex(y => y > lo);
+    else { i = -1; ys.forEach((y, k) => { if (y < mark - 4) i = k; }); }
+    if (i < 0) { if (!wrap) return false; i = delta > 0 ? 0 : els.length - 1; }
+    this.showChange(els[i]);
+    return true;
+  }
+
+  /** Scroll a change block into place (a third down the view) and flash it. */
+  showChange(el) {
+    const y = el.getBoundingClientRect().top - this.body.getBoundingClientRect().top;
+    this.body.scrollTop += y - Math.min(120, this.body.clientHeight / 3);
+    this.lastChg = { el, st: this.body.scrollTop };
+    el.classList.add('flash');
+    setTimeout(() => el.classList.remove('flash'), 900);
+  }
+
+  /** Bring one comment (by id) into view; false if it is not in this diff. */
+  revealComment(id) {
+    const el = this.body.querySelector(`.comment[data-cid="${CSS.escape(id)}"]`);
+    if (!el) return false;
+    this.showComment(el);
+    return true;
+  }
+
   /** After opening: bring the first open comment (else the first comment) into view. */
   firstComment() {
     const els = this.commentEls();
@@ -194,10 +237,13 @@ export class DiffView {
     if (this.mode === 'unified') {
       for (const hk of f.hunks) {
         table.append(h('tr', { class: 'hunk' }, h('td', { colspan: 4 }, hk.header)));
+        let prev = ' ';
         for (const l of hk.lines) {
           if (l.t === '\\') { table.append(h('tr', null, h('td', { class: 'ln' }), h('td', { class: 'ln' }), h('td', { class: 'sg' }), h('td', { class: 'muted' }, l.s))); continue; }
           const cls = l.t === '+' ? 'add' : l.t === '-' ? 'del' : '';
-          table.append(h('tr', { class: cls },
+          const start = cls && prev === ' ';  // first line of a block of changes (F8 / F9 stop here)
+          prev = l.t;
+          table.append(h('tr', { class: `${cls} ${start ? 'chg' : ''}` },
             lnCell(l.o, 'old', l.s), lnCell(l.n, 'new', l.s),
             h('td', { class: 'sg' }, l.t === ' ' ? '' : l.t), h('td', null, code(l, l.t === '-' ? 'old' : 'new'))));
           const cr = l.t === '-' ? commentRow('old', l.o, 4) : commentRow('new', l.n, 4);
@@ -222,7 +268,7 @@ export class DiffView {
           const m = Math.max(dels.length, adds.length);
           for (let k = 0; k < m; k++) {
             const d = dels[k], a = adds[k];
-            table.append(h('tr', null,
+            table.append(h('tr', { class: k === 0 ? 'chg' : '' },
               d ? lnCell(d.o, 'old', d.s, 'code-del') : h('td', { class: 'ln empty' }),
               h('td', { class: d ? 'code-del' : 'empty' }, d ? code(d, 'old') : ''),
               a ? lnCell(a.n, 'new', a.s, 'code-add') : h('td', { class: 'ln empty' }),

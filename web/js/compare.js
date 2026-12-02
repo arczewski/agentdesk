@@ -148,6 +148,30 @@ export class CompareView {
     this.afterReviewed();
   }
 
+  /** F8 / F9: previous / next block of changes; past the first / last one of this file, into the file before / after. */
+  async gotoChange(delta) {
+    if (!this.diff) return;
+    if (this.diff.gotoChange(delta, { wrap: false })) return;
+    const files = this.ordered();
+    const i = files.findIndex(f => f.path === this.selected);
+    const n = files[(i + delta + files.length) % files.length];
+    if (!n) return;
+    if (n.path !== this.selected) {
+      this.selected = n.path;
+      this.renderList();
+      await this.showFile({ noFirstComment: true });
+      toast(`${delta > 0 ? 'Next' : 'Previous'} file: ${n.path}`, 'info', 1500);
+    }
+    const els = this.diff.changeEls();
+    if (els.length) this.diff.showChange(delta > 0 ? els[0] : els[els.length - 1]);
+  }
+
+  /** Show `path` and bring comment `id` into view in it. */
+  async revealComment(path, id) {
+    if (path !== this.selected) { this.selected = path; this.renderList(); await this.showFile({ noFirstComment: true }); }
+    return this.diff ? this.diff.revealComment(id) : false;
+  }
+
   move(delta) {
     const files = this.ordered();
     const i = files.findIndex(f => f.path === this.selected);
@@ -158,7 +182,7 @@ export class CompareView {
     this.showFile();
   }
 
-  async showFile() {
+  async showFile({ noFirstComment = false } = {}) {
     markCompareSelection(this.spec, this.selected);
     clear(this.right);
     const d = this.data;
@@ -200,7 +224,7 @@ export class CompareView {
       !to && f.status !== 'D' ? h('button', { class: 'btn small', onclick: () => app.openFile(f.path) }, 'Open file') : null);
     this.right.append(head, this.diff.el);
     await this.diff.refresh();
-    this.diff.firstComment();
+    if (!noFirstComment) this.diff.firstComment();
   }
 }
 

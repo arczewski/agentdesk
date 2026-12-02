@@ -272,6 +272,9 @@ public static class Api
             case ("POST", "/api/comment/add"): return CommentAdd(app, b);
             case ("POST", "/api/comment/update"): return CommentUpdate(app, b);
             case ("POST", "/api/comment/delete"): return CommentDelete(app, b);
+            case ("GET", "/api/forge/mrs"): return ForgeList(app);
+            case ("POST", "/api/forge/link"): return ForgeLink(app, b);
+            case ("POST", "/api/forge/push"): return ForgePush(app, b);
             case ("POST", "/api/run/preview"): return RunPreview(app, b);
             case ("POST", "/api/run/start"):
                 return app.StartRun(b.S("sessionId"), b.S("action"), b.S("details"), b["prompt"].IsStr() ? b.S("prompt") : null, Dim(b, "cols", 120), Dim(b, "rows", 32));
@@ -1004,6 +1007,79 @@ public static class Api
         });
         app.Store.Event(sid, new JsonObject { ["type"] = "comment-deleted", ["comment"] = removed });
         return Ok();
+    }
+
+    // ---------------------------------------------------------------- merge requests
+
+    static JsonObject ForgeList(App app)
+    {
+        var f = Forge.For(app.Root, app.Settings());
+        var info = f.Info();
+        info["branch"] = Git.CurrentBranch(app.Root);
+        info["items"] = f.List();
+        return info;
+    }
+
+    /// Link the session to merge request `id` (0 / empty = unlink).
+    static JsonObject ForgeLink(App app, JsonNode b)
+    {
+        var sid = b.S("sessionId");
+        var id = b.L("id");
+        JsonObject? mr = null;
+        if (id > 0)
+        {
+            var f = Forge.For(app.Root, app.Settings());
+            mr = f.Get(id);
+            foreach (var k in new[] { "headSha", "baseSha", "startSha", "draft", "updated" }) mr.Remove(k);
+            mr["kind"] = f.Kind;
+            mr["host"] = f.Remote.Host;
+            mr["project"] = f.Remote.Project;
+            mr["key"] = $"{f.Kind}:{f.Remote.Host}/{f.Remote.Project}!{id}";
+            mr["linked"] = Util.Now();
+        }
+        else if (b.S("id").Length > 0 && b.S("id") != "0") throw new UserError("merge request id must be a number");
+        app.ModifySession(sid, s => { if (mr == null) s.Remove("mr"); else s["mr"] = mr.DeepClone(); });
+        app.Store.Event(sid, new JsonObject { ["type"] = mr == null ? "mr-unlinked" : "mr-linked", ["mr"] = mr?.DeepClone() });
+        return new JsonObject { ["mr"] = mr };
+    }
+
+    /// Post comments to the linked merge request: `ids`, or (without ids) every accepted finding not pushed yet.
+    static JsonObject ForgePush(App app, JsonNode b)
+    {
+        var sid = b.S("sessionId");
+        var s = app.Store.Load(sid);
+        var link = s["mr"] as JsonObject ?? throw new UserError("Link a merge request to this session first.");
+        var key = link.S("key");
+        var ids = b["ids"].StrList();
+        var all = s["comments"].Items().OfType<JsonObject>().ToList();
+        var pick = ids.Count > 0
+            ? all.Where(c => ids.Contains(c.S("id"))).ToList()
+            : all.Where(c => c.S("status") == "accepted" && c["pushed"].S("key") != key).ToList();
+        if (pick.Count == 0) throw new UserError(ids.Count > 0 ? "comment not found" : "No accepted comments left to push.");
+        var f = Forge.For(app.Root, app.Settings());
+        if (link.S("kind") != f.Kind || link.S("host") != f.Remote.Host || link.S("project") != f.Remote.Project)
+            throw new UserError($"This session is linked to {link.S("host")}/{link.S("project")} ({link.S("kind")}), but the settings now point at {f.Remote.Host}/{f.Remote.Project} ({f.Kind}). Link the merge request again.");
+        var mr = f.Get(link.L("id"));  // fresh: inline comments anchor to the current head commit
+        var notes = pick.Select(c => new ForgeNote(c.S("id"), c.S("file"), c.L("line"), c.S("side"), c.S("text").Trim())).ToList();
+        var results = f.Push(mr, notes);
+        var now = Util.Now();
+        app.ModifySession(sid, s2 =>
+        {
+            foreach (var r in results.Where(r => r.Ok))
+                if (s2["comments"].Items().OfType<JsonObject>().FirstOrDefault(c => c.S("id") == r.Id) is { } c)
+                    c["pushed"] = new JsonObject { ["key"] = key, ["id"] = link.L("id"), ["url"] = link.S("url"), ["mode"] = r.Mode, ["at"] = now };
+        });
+        var failed = new JsonArray(results.Where(r => !r.Ok).Select(r => (JsonNode?)new JsonObject { ["id"] = r.Id, ["error"] = r.Error }).ToArray());
+        app.Store.Event(sid, new JsonObject
+        {
+            ["type"] = "mr-pushed", ["mr"] = key,
+            ["pushed"] = J.StrArr(results.Where(r => r.Ok).Select(r => r.Id)), ["failed"] = failed.DeepClone(),
+        });
+        return new JsonObject
+        {
+            ["pushed"] = results.Count(r => r.Ok), ["inline"] = results.Count(r => r.Ok && r.Mode == "inline"),
+            ["general"] = results.Count(r => r.Ok && r.Mode == "general"), ["failed"] = failed, ["url"] = link.S("url"),
+        };
     }
 
     static JsonObject RunPreview(App app, JsonNode b)
