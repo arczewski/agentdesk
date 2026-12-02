@@ -18,8 +18,8 @@ export class CompareView {
     this.fromIn = h('input', { type: 'text', class: 'mono', list: 'cmp-refs', placeholder: 'base (branch / commit)', onkeydown: (e) => { if (e.key === 'Enter') this.apply(); } });
     this.toIn = h('input', { type: 'text', class: 'mono', list: 'cmp-refs', placeholder: 'working tree', onkeydown: (e) => { if (e.key === 'Enter') this.apply(); } });
     this.dotsSel = h('select', { title: 'How to compare', onchange: () => this.apply() },
-      h('option', { value: '3' }, '… changes since they diverged'),
-      h('option', { value: '2' }, '.. full difference'));
+      h('option', { value: '3', title: 'Diff against the merge base, like a GitLab/GitHub merge request: only what this side changed' }, '… since branch point (like a merge request)'),
+      h('option', { value: '2', title: 'Diff against the current tip of the base: also shows its newer commits as removed lines' }, '.. against base tip'));
     this.datalist = h('datalist', { id: 'cmp-refs' });
     this.stats = h('span', { class: 'cmp-stats' });
     this.list = h('div', { class: 'cmp-files' });
@@ -42,7 +42,6 @@ export class CompareView {
     this.fromIn.value = this.spec.from;
     this.toIn.value = this.spec.to;
     this.dotsSel.value = String(this.spec.dots);
-    this.dotsSel.disabled = !this.spec.to;
   }
 
   async loadRefs() {
@@ -134,12 +133,12 @@ export class CompareView {
     const f = d && d.files.find(x => x.path === this.selected);
     if (!f) { this.right.append(h('div', { class: 'diff-empty' }, d && d.files.length ? 'Select a file.' : 'Nothing to compare.')); return; }
     const { from, to, dots } = this.spec;
-    const oldRef = to && dots === 3 ? (d.mergeBase || from) : from;
+    const oldRef = dots === 3 ? (d.mergeBase || from) : from;
     const idx = d.files.indexOf(f);
     const load = async () => {
       const q = to
         ? { mode: 'range', base: `${from}${dots === 2 ? '..' : '...'}${to}`, path: f.path, context: 4 }
-        : { mode: 'base', base: from, path: f.path, untracked: f.status === '?' ? 1 : 0, context: 4 };
+        : { mode: 'base', base: oldRef, path: f.path, untracked: f.status === '?' ? 1 : 0, context: 4 };
       return (await api(`/api/git/diff?${qs(q)}`)).diff;
     };
     this.diff = new DiffView({
@@ -157,8 +156,8 @@ export class CompareView {
     const head = h('div', { class: 'toolbar' },
       h('span', { class: `stc ${(ST[f.status] || [])[1] || ''}` }, (ST[f.status] || [f.status])[0]),
       h('span', { class: 'path grow mono', title: f.orig ? `${f.orig} → ${f.path}` : f.path }, f.orig ? `${f.orig} → ${f.path}` : f.path),
-      h('span', { class: 'cmp-sides', title: `Left: ${from}${to && dots === 3 ? ` (merge base ${oldRef})` : ''}\nRight: ${to || 'working tree'}\nClick a line number to comment (right side = ${to || 'working tree'} line numbers)` },
-        h('span', { class: 'del' }, (to && dots === 3 ? oldRef : from).slice(0, 12)), ' → ', h('span', { class: 'add' }, to || 'working tree')),
+      h('span', { class: 'cmp-sides', title: `Left: ${from}${dots === 3 ? ` (merge base ${oldRef})` : ''}\nRight: ${to || 'working tree'}\nClick a line number to comment (right side = ${to || 'working tree'} line numbers)` },
+        h('span', { class: 'del' }, (dots === 3 ? oldRef : from).slice(0, 12)), ' → ', h('span', { class: 'add' }, to || 'working tree')),
       h('button', { class: 'btn small', onclick: () => this.diff.toggleMode() }, 'Unified / Side by side'),
       h('button', { class: 'iconbtn', title: 'Previous file', disabled: idx <= 0, onclick: () => this.move(-1) }, icon('arrowUp')),
       h('button', { class: 'iconbtn', title: 'Next file', disabled: idx >= d.files.length - 1, onclick: () => this.move(1) }, icon('arrowDown')),

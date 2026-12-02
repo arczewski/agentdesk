@@ -27,6 +27,8 @@ export class FileEditor {
     this.el = h('div', { class: 'editor' });
     this.modeEl = h('span', { class: 'vim-mode', title: 'Vim keys — Esc: normal mode · i/a/o: insert · dd yy y$ D x p P u · V: select lines (↑/↓ extend, d/y)' });
     this.bannerEl = h('div');
+    this.conflictEl = h('div');
+    this.conflicted = false;
     this.saveBtn = h('button', { class: 'btn small', disabled: true, onclick: guard(() => this.save()), title: 'Save (Ctrl/Cmd+S)' }, 'Save');
     this.sideToggle = h('button', { class: 'btn small', title: 'Comments in this file', onclick: () => this.toggleSide() }, icon('review', 14), h('span', null, '0'));
     const toolbar = h('div', { class: 'toolbar' },
@@ -48,7 +50,7 @@ export class FileEditor {
     this.area = h('div', { class: 'ed-area' }, h('div', { class: 'ed-code' }, this.code), this.ta);
     this.body = h('div', { class: 'ed-body' }, this.gutter, this.hl, this.area);
     this.side = h('div', { class: 'ed-side hidden' });
-    this.el.append(toolbar, this.bannerEl, h('div', { class: 'ed-main' }, this.body, this.side));
+    this.el.append(toolbar, this.conflictEl, this.bannerEl, h('div', { class: 'ed-main' }, this.body, this.side));
     this.bind();
     this.setMode('insert');
   }
@@ -60,6 +62,7 @@ export class FileEditor {
       const n = countLines(this.ta.value);
       if (n !== this.lineCount) this.updateGutter();
       this.onTextChanged();
+      this.scheduleConflictCheck();
       app.onFileEdited && app.onFileEdited(this.path, this);
     });
     this.ta.addEventListener('mousedown', () => { if (this.mode === 'vline') this.setMode('normal'); });
@@ -119,7 +122,9 @@ export class FileEditor {
 
   // ---------------------------------------------------------------- syntax highlight layer
   setupHighlight() {
-    this.hlOn = !!this.lang && S.settings?.merged?.syntaxHighlight !== false && this.ta.value.length < HL_MAX;
+    // files without a known language still get the overlay while they contain conflict markers (red marker lines)
+    const markers = !this.lang && countConflictBlocks(this.ta.value) > 0;
+    this.hlOn = (!!this.lang && S.settings?.merged?.syntaxHighlight !== false || markers) && this.ta.value.length < HL_MAX;
     this.ta.classList.toggle('hl-on', this.hlOn);
     this.code.style.display = this.hlOn ? '' : 'none';
     this.prevValue = this.ta.value;
@@ -151,14 +156,15 @@ export class FileEditor {
     const rows = Math.ceil((this.ta.clientHeight || 800) / lh);
     const first = Math.max(0, Math.floor((top - this.padTop()) / lh) - 2);
     const last = Math.min(this.lines.length - 1, first + rows + 4);
-    while (this.states.length <= last) {
+    while (this.lang && this.states.length <= last) {
       const k = this.states.length - 1;
       this.states.push(tokenize(this.lang, this.lines[k], this.states[k]).state);
     }
     const frag = document.createDocumentFragment();
     for (let i = first; i <= last; i++) {
       const row = document.createElement('div');
-      row.className = 'cl';
+      row.className = CONFLICT_LINE.test(this.lines[i]) ? 'cl conflict-mark' : 'cl';
+      if (!this.lang) { row.textContent = this.lines[i]; frag.appendChild(row); continue; }
       for (const [t, text] of tokenize(this.lang, this.lines[i], this.states[i]).tokens) {
         if (!t) { row.appendChild(document.createTextNode(text)); continue; }
         const sp = document.createElement('span');
@@ -366,6 +372,7 @@ export class FileEditor {
     this.setDirty(false);
     this.updateGutter();
     this.setupHighlight();
+    this.updateConflict();
     this.onSession();
     if (line) requestAnimationFrame(() => this.goto(line, endLine));
   }
@@ -452,6 +459,53 @@ export class FileEditor {
     this.setDirty(other.dirty);
     if (countLines(this.ta.value) !== this.lineCount) this.updateGutter();
     this.onTextChanged();
+    this.scheduleConflictCheck();
+  }
+
+  // ---------------------------------------------------------------- merge conflicts
+  scheduleConflictCheck() {
+    clearTimeout(this.conflictT);
+    this.conflictT = setTimeout(() => this.updateConflict(), 250);
+  }
+
+  /** Red border + banner while git reports a conflict or conflict markers remain in the text. */
+  updateConflict() {
+    const markers = countConflictBlocks(this.ta.value);
+    const git = (S.git?.files || []).some(f => f.path === this.path && f.conflict);
+    const on = markers > 0 || git;
+    const sig = `${on}:${markers}:${git}`;
+    if (sig === this.conflictSig) return;
+    if (!this.lang && (markers > 0) !== this.hlOn) this.setupHighlight();
+    this.conflictSig = sig;
+    this.conflicted = on;
+    this.el.classList.toggle('conflicted', on);
+    clear(this.conflictEl);
+    if (!on) return;
+    const msg = markers > 0
+      ? `${markers} conflict block${markers === 1 ? '' : 's'} left. Keep the right version of each block, delete the <<<<<<< / ======= / >>>>>>> marker lines, save${git ? ', then mark the file resolved' : ''}.`
+      : 'No conflict markers left, but git still reports this file as conflicted. Save, then mark it resolved.';
+    this.conflictEl.append(h('div', { class: 'banner red conflict-banner' },
+      icon('alert', 15), h('b', null, git ? 'Merge conflict' : 'Conflict markers'), h('span', { class: 'grow' }, msg),
+      markers > 0 ? h('button', { class: 'btn small', title: 'Jump to the next conflict block', onclick: () => this.nextConflict() }, 'Next conflict') : null,
+      git ? h('button', { class: 'btn small', title: 'Stage the file (git add) to mark the conflict resolved', onclick: guard(() => this.markResolved()) }, icon('check', 13), 'Mark resolved') : null));
+  }
+
+  nextConflict() {
+    const v = this.ta.value;
+    const re = /^<{7}(?: |$)/gm;
+    re.lastIndex = v.indexOf('\n', this.ta.selectionStart) + 1 || v.length;
+    let m = re.exec(v);
+    if (!m) { re.lastIndex = 0; m = re.exec(v); }
+    if (m) this.goto(countLines(v.slice(0, m.index)));
+  }
+
+  async markResolved() {
+    const markers = countConflictBlocks(this.ta.value);
+    if (markers > 0 && !await confirmDlg('Conflict markers left', `${this.path} still contains ${markers} conflict block(s). Mark it resolved anyway?`, { okLabel: 'Mark resolved', danger: true })) return;
+    if (this.dirty) await this.save();
+    await api('/api/git/stage', { paths: [this.path] });
+    toast(`${this.path} marked resolved`, 'ok', 2000);
+    app.refreshGit && app.refreshGit();
   }
 
   /** Re-read editor-related settings (vim mode, highlighting). */
@@ -524,6 +578,15 @@ export class FileEditor {
     app.onFileSaved && app.onFileSaved(this.path, this);
     app.refreshGit && app.refreshGit();
   }
+}
+
+const CONFLICT_LINE = /^(<{7}|={7}|>{7}|\|{7})(?: |$)/;
+
+/** Number of `<<<<<<<` … `>>>>>>>` blocks (marker lines at the start of a line). */
+function countConflictBlocks(s) {
+  const open = s.match(/^<{7}(?: |$)/gm);
+  const close = s.match(/^>{7}(?: |$)/gm);
+  return open && close ? Math.min(open.length, close.length) : 0;
 }
 
 function countLines(s) {

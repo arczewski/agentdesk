@@ -301,7 +301,7 @@ export async function compareDialog(a = '', b = undefined, { dots = 3, forSessio
     title: forSession ? 'What should this session review?' : 'Compare',
     body: [h('label', { class: 'field' }, h('span', null, 'Compare (B) — the version being reviewed'), bIn, dlb),
       h('label', { class: 'field' }, h('span', null, 'Against (A) — the base'), aIn, dla),
-      h('label', { class: 'chk' }, three, 'Only changes on B since it diverged from A (A...B); unchecked = full difference (A..B)'),
+      h('label', { class: 'chk' }, three, 'Only changes on B since it branched off A, like a merge request (diff against the merge base); unchecked = against A\'s current tip'),
       h('div', { class: 'hint' }, 'Leave B empty to compare A with your working tree (committed + uncommitted + untracked changes). Comments you add in the compare view refer to B\'s line numbers; Review sends the agent exactly this comparison.')],
     buttons: [{ label: 'Cancel' },
       { label: forSession ? 'Open compare view' : 'Review this comparison', onClick: async () => {

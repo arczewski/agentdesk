@@ -12,7 +12,7 @@ export function commentsFor(path, ref = '') {
 
 export function compareLabel(c) {
   if (!c || !c.from) return '';
-  return c.to ? `${c.from}${c.dots === 2 ? '..' : '...'}${c.to}` : `${c.from} → working tree`;
+  return `${c.from}${c.dots === 2 ? '..' : '...'}${c.to || 'working tree'}`;
 }
 
 function loc(c) {

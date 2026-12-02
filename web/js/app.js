@@ -511,6 +511,7 @@ const refreshGitNow = async (force = false) => {
   const changed = force || before !== JSON.stringify(S.git);
   if (S.state && S.git?.branch && S.git.branch !== S.state.branch) { S.state.branch = S.git.branch; renderTopbar(); }
   if (!changed) return;
+  for (const t of allTabs()) if (t.obj instanceof FileEditor) t.obj.updateConflict();
   if (currentView === 'git' && !document.getElementById('sidebar').classList.contains('hidden')) views.git.render();
   if (currentView === 'explorer') views.explorer.render().catch(() => {});
   updateActivity();

@@ -301,14 +301,21 @@ public static class Git
     }
 
     /// Everything the compare view needs. `to` empty = working tree (incl. uncommitted + untracked).
+    /// dots = 3 compares against the merge base (what GitLab/GitHub merge requests show), also for the
+    /// working tree; dots = 2 compares against the tip of `from` as it is now.
     public static JsonObject Compare(string root, string from, string to, int dots)
     {
+        string Short(string r) => Run(root, "rev-parse", "--short", r).Stdout.Trim();
+        var toRef = to.Length == 0 ? "HEAD" : to;
+        var mbFull = Run(root, "merge-base", from, toRef).Stdout.Trim();
+        var mb = mbFull[..Math.Min(10, mbFull.Length)];
         JsonObject filesJson;
         string stat;
         if (to.Length == 0)
         {
-            filesJson = ChangedVs(root, from);
-            stat = Run(root, "diff", "--numstat", "-z", "-M", from, "--").Stdout;
+            var bas = dots == 3 && mbFull.Length > 0 ? mbFull : from;
+            filesJson = ChangedVs(root, bas);
+            stat = Run(root, "diff", "--numstat", "-z", "-M", bas, "--").Stdout;
         }
         else
         {
@@ -342,10 +349,6 @@ public static class Git
             f["del"] = c.Item2;
             files.Add(f);
         }
-        string Short(string r) => Run(root, "rev-parse", "--short", r).Stdout.Trim();
-        var toRef = to.Length == 0 ? "HEAD" : to;
-        var mb = Run(root, "merge-base", from, toRef).Stdout.Trim();
-        mb = mb[..Math.Min(10, mb.Length)];
         var logRange = dots == 2 && to.Length > 0 ? $"{from}..{toRef}" : $"{(mb.Length == 0 ? from : mb)}..{toRef}";
         return new JsonObject
         {

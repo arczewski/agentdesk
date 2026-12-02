@@ -466,3 +466,11 @@ table.kv td:first-child { color: var(--fg3); white-space: nowrap; }
 .cmp-right > .toolbar { flex-wrap: nowrap; }
 .cmp-right > .toolbar .path { min-width: 80px; color: var(--fg); }
 .cmp-sides { font-size: 11.5px; color: var(--fg3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; cursor: help; }
+
+/* ---------------------------------------------------------------- merge conflicts */
+.editor.conflicted .ed-main { box-shadow: inset 0 0 0 2px var(--red); }
+.editor.conflicted .ed-body { margin: 2px 0 2px 2px; }
+.conflict-banner { border-bottom: 2px solid var(--red); font-size: 12.5px; }
+.conflict-banner svg { color: var(--red); }
+.ed-code-inner:has(.conflict-mark) { min-width: 100%; box-sizing: border-box; }
+.ed-code-inner .cl.conflict-mark { margin: 0 -14px; padding: 0 14px; background: rgba(242, 117, 109, .16); color: #ffb3ad; }

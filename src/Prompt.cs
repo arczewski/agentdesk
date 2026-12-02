@@ -122,7 +122,7 @@ public static class Prompt
     }
 
     public static string CompareLabel(string from, string to, int dots) =>
-        to.Length == 0 ? $"{from} → working tree" : $"{from}{(dots == 2 ? ".." : "...")}{to}";
+        to.Length == 0 ? $"{from}{(dots == 2 ? ".." : "...")}working tree" : $"{from}{(dots == 2 ? ".." : "...")}{to}";
 
     /// "## What to review" block injected into review/fix prompts ($COMPARE).
     public static string CompareText(JsonNode cmp, string branch)
@@ -132,8 +132,18 @@ public static class Prompt
         var s = new StringBuilder("## What to review\n");
         if (to.Length == 0)
         {
-            s.Append($"Compare `{from}` with the working tree of `{branch}`: everything that differs between `{from}` and the files on disk, including uncommitted and untracked work.\n");
-            s.Append($"See it with `git diff {from}` (plus `git status` for untracked files; `git diff {from}...HEAD` shows only the committed part).\n");
+            var mb = cmp.S("mergeBase");
+            if (dots == 3 && mb.Length > 0)
+            {
+                s.Append($"Review the changes made on `{branch}` since it diverged from `{from}` (merge base {mb}), including uncommitted and untracked work in the working tree. ");
+                s.Append($"Changes that landed on `{from}` after that point are not part of this review.\n");
+                s.Append($"See it with `git diff {mb}` (plus `git status` for untracked files; `git diff {from}...HEAD` shows only the committed part).\n");
+            }
+            else
+            {
+                s.Append($"Compare `{from}` with the working tree of `{branch}`: everything that differs between the current tip of `{from}` and the files on disk, including uncommitted and untracked work.\n");
+                s.Append($"See it with `git diff {from}` (plus `git status` for untracked files).\n");
+            }
         }
         else
         {
