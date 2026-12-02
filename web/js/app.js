@@ -570,7 +570,16 @@ app.switchWorktree = async (path) => {
 app.hasUnsaved = () => allTabs().some(t => t.obj instanceof FileEditor && t.obj.dirty) || !!views.steering?.dirty;
 app.openFolder = () => openFolderDialog().catch(errToast);
 
+/** Theme = data-theme on <html> (CSS variable sets in style.css); cached so the next load starts in it. */
+app.applyTheme = (name) => {
+  const t = ['dark', 'blue', 'purple', 'light', 'wireframe', 'terminal'].includes(name) ? name : 'dark';
+  if (t === 'dark') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
+  lsSet('theme', t);
+};
+app.applyTheme(lsGet('theme', 'dark'));
+
 app.applyUiSettings = () => {
+  app.applyTheme(S.settings?.merged?.theme);
   for (const t of allTabs()) if (t.obj instanceof FileEditor) t.obj.applySettings();
   if (S.state) welcome();
   const fs = Number(S.settings?.merged?.editorFontSize) || 13;

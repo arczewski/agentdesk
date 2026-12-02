@@ -5,6 +5,7 @@ import { h, api, S, app, toast, guard, clear, confirmDlg, modal } from './util.j
 import { ACTIONS, comboFromEvent, pretty } from './keys.js';
 
 const CONTEXTS = ['review', 'fix', 'implement', 'adapt'];
+const THEMES = [['dark', 'Dark (default)'], ['blue', 'Blue'], ['purple', 'Dark purple'], ['light', 'Light'], ['wireframe', 'Wireframe'], ['terminal', 'Terminal (green phosphor)']];
 const HOOK_EVENTS = ['pre-review', 'post-review', 'pre-fix', 'post-fix', 'pre-implement', 'post-implement', 'pre-adapt',
   'pre-commit', 'post-commit', 'pre-push', 'post-push', 'pre-merge', 'pre-rebase'];
 
@@ -82,6 +83,7 @@ export class SettingsView {
   async refresh() {
     this.data = await api('/api/settings');
     S.settings = this.data;
+    app.applyTheme && app.applyTheme(this.data.merged.theme); // drop an unsaved preview
     this.cur = clone(this.data[this.scope]);
     this.render();
   }
@@ -116,6 +118,16 @@ export class SettingsView {
   list(key) { if (!Array.isArray(this.cur[key])) this.cur[key] = []; return this.cur[key]; }
 
   /** Tri-state boolean: inherit / on / off. */
+  /** Select from fixed options; '' = inherit. `onPick` previews the choice. */
+  choice(path, options, onPick) {
+    const raw = this.get(path);
+    const eff = this.eff(path);
+    const label = (v) => (options.find(o => o[0] === v) || [v, v])[1];
+    return h('select', { onchange: (e) => { const v = e.target.value; this.set(path, v === '' ? undefined : v); onPick && onPick(v); } },
+      h('option', { value: '', selected: raw === undefined }, `inherit (${label(eff)})`),
+      options.map(([v, l]) => h('option', { value: v, selected: raw === v }, l)));
+  }
+
   bool(path) {
     const raw = this.get(path);
     const eff = this.eff(path);
@@ -224,6 +236,11 @@ export class SettingsView {
         h('textarea', { rows: 3, placeholder: 'optional prompt → $PROMPT (steering is appended)', value: x.prompt || '', oninput: (e) => { x.prompt = e.target.value; this.dirty = true; } })));
     });
     this.el.append(h('button', { class: 'btn', onclick: () => { hk.push({ name: '', event: 'pre-commit', command: '', prompt: '', blocking: true, enabled: true }); this.dirty = true; this.render(); } }, icon('plus', 14), 'Add hook'));
+
+    // ---- appearance
+    this.el.append(h('h3', null, 'Appearance'), h('div', { class: 'grid' },
+      h('label', null, 'Theme'), h('div', null, this.choice(['theme'], THEMES, (v) => app.applyTheme(v || this.eff(['theme']))),
+        h('div', { class: 'hint' }, 'Previewed immediately; Save keeps it. Usually set in the User scope so it applies to every project.'))));
 
     // ---- editor
     this.el.append(h('h3', null, 'Editor'), h('div', { class: 'grid' },

@@ -126,6 +126,7 @@ Do not modify any other files.
             ["baseBranch"] = "",
             ["browserCommand"] = "",
             ["editorFontSize"] = 13,
+            ["theme"] = "dark",
             ["vimMode"] = true,
             ["syntaxHighlight"] = true,
             // Space-separated key combos per action; "Mod" = Cmd on macOS, Ctrl elsewhere; "none" disables.

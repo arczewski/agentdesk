@@ -24,7 +24,7 @@ export class FileEditor {
     this.vimOn = S.settings?.merged?.vimMode !== false;
     this.mode = 'insert';
     this.pending = '';
-    this.el = h('div', { class: 'editor' });
+    this.el = h('div', { class: this.lang ? `editor lang-${this.lang}` : 'editor' }); // lang-*: per-language palette
     this.modeEl = h('span', { class: 'vim-mode', title: 'Vim keys — Esc: normal mode · i/a/o: insert · dd yy y$ D x p P u · V: select lines (↑/↓ extend, d/y)' });
     this.bannerEl = h('div');
     this.conflictEl = h('div');

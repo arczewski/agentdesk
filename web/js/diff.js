@@ -3,6 +3,21 @@
 import { icon } from './icons.js';
 import { h, S, app, clear, guard, lsGet, lsSet } from './util.js';
 import { renderComment, addCommentFlow, commentsFor } from './review.js';
+import { langFor, tokenize, initialState } from './highlight.js';
+
+/** Syntax tokens for each line of a hunk; old and new sides keep their own tokenizer state. */
+function highlightHunk(lang, hk) {
+  let so = initialState(), sn = initialState();
+  for (const l of hk.lines) {
+    if (l.t === '\\') continue;
+    if (l.t !== '+') { const r = tokenize(lang, l.s, so); so = r.state; l.ho = r.tokens; }
+    if (l.t !== '-') { const r = tokenize(lang, l.s, sn); sn = r.state; l.hn = r.tokens; }
+  }
+}
+
+function codeNodes(tokens) {
+  return tokens.map(([t, text]) => (t ? h('span', { class: 't-' + t }, text) : document.createTextNode(text)));
+}
 
 export function parseDiff(text) {
   const files = [];
@@ -117,6 +132,17 @@ export class DiffView {
     if (f.binary) { content.append(h('div', { class: 'bin' }, 'Binary file changed')); return wrap; }
     if (!f.hunks.length) { content.append(h('div', { class: 'bin' }, f.meta.join('\n') || 'No textual changes (mode/rename only)')); return wrap; }
 
+    // syntax colours (same highlighter as the editor), unless disabled or the diff is huge
+    const lang = S.settings?.merged?.syntaxHighlight !== false ? langFor(path) : null;
+    const total = f.hunks.reduce((n, hk) => n + hk.lines.length, 0);
+    const hl = !!lang && total < 20000;
+    if (hl) for (const hk of f.hunks) if (!hk.hl) { highlightHunk(lang, hk); hk.hl = true; }
+    /** Cell content for line `l` on `side` ('old' | 'new'). */
+    const code = (l, side) => {
+      const toks = hl ? (side === 'old' ? l.ho : l.hn) : null;
+      return toks ? codeNodes(toks) : l.s;
+    };
+
     const commentRow = (side, line, colspan) => {
       const list = comments.filter(c => (c.side || 'new') === side && (c.endLine || c.line) === line);
       if (!list.length) return null;
@@ -129,7 +155,7 @@ export class DiffView {
         onclick: can ? () => addCommentFlow({ file: path, line: num, side, snippet: text, ref: this.ref, oldRef: this.oldRef, oldFile: f.oldPath, onAdded: this.onComment }) : null }, num ? String(num) : '');
     };
 
-    const table = h('table', null, this.mode === 'unified'
+    const table = h('table', { class: hl ? 'lang-' + lang : '' }, this.mode === 'unified'
       ? h('colgroup', null, h('col', { style: { width: '52px' } }), h('col', { style: { width: '52px' } }), h('col', { style: { width: '18px' } }), h('col'))
       : h('colgroup', null, h('col', { style: { width: '52px' } }), h('col'), h('col', { style: { width: '52px' } }), h('col')));
     if (this.mode === 'unified') {
@@ -140,7 +166,7 @@ export class DiffView {
           const cls = l.t === '+' ? 'add' : l.t === '-' ? 'del' : '';
           table.append(h('tr', { class: cls },
             lnCell(l.o, 'old', l.s), lnCell(l.n, 'new', l.s),
-            h('td', { class: 'sg' }, l.t === ' ' ? '' : l.t), h('td', null, l.s)));
+            h('td', { class: 'sg' }, l.t === ' ' ? '' : l.t), h('td', null, code(l, l.t === '-' ? 'old' : 'new'))));
           const cr = l.t === '-' ? commentRow('old', l.o, 4) : commentRow('new', l.n, 4);
           if (cr) table.append(cr);
         }
@@ -153,7 +179,7 @@ export class DiffView {
         while (i < ls.length) {
           if (ls[i].t === ' ') {
             const l = ls[i++];
-            table.append(h('tr', null, lnCell(l.o, 'old', l.s), h('td', null, l.s), lnCell(l.n, 'new', l.s), h('td', null, l.s)));
+            table.append(h('tr', null, lnCell(l.o, 'old', l.s), h('td', null, code(l, 'old')), lnCell(l.n, 'new', l.s), h('td', null, code(l, 'new'))));
             const cr = commentRow('new', l.n, 4); if (cr) table.append(cr);
             continue;
           }
@@ -165,9 +191,9 @@ export class DiffView {
             const d = dels[k], a = adds[k];
             table.append(h('tr', null,
               d ? lnCell(d.o, 'old', d.s, 'code-del') : h('td', { class: 'ln empty' }),
-              h('td', { class: d ? 'code-del' : 'empty' }, d ? d.s : ''),
+              h('td', { class: d ? 'code-del' : 'empty' }, d ? code(d, 'old') : ''),
               a ? lnCell(a.n, 'new', a.s, 'code-add') : h('td', { class: 'ln empty' }),
-              h('td', { class: a ? 'code-add' : 'empty' }, a ? a.s : '')));
+              h('td', { class: a ? 'code-add' : 'empty' }, a ? code(a, 'new') : '')));
             const c1 = d ? commentRow('old', d.o, 4) : null; if (c1) table.append(c1);
             const c2 = a ? commentRow('new', a.n, 4) : null; if (c2) table.append(c2);
           }

@@ -4,9 +4,9 @@
 import { icon } from './icons.js';
 import { h, api, b64ToBytes, clear, toast, guard, app, S, ctxMenu, confirmDlg } from './util.js';
 
-const PAL = ['#2e3436', '#e06c75', '#5fbf87', '#e5c07b', '#5c9ded', '#c678dd', '#56b6c2', '#d0d0d0',
-  '#6b7078', '#ff7b84', '#7ee2a8', '#f5d98b', '#7fb4ff', '#dc95ee', '#78d6e4', '#ffffff'];
-const DEF_FG = '#d8d8d8', DEF_BG = '#18191b';
+// the 16 ANSI colours and the default colours come from the theme (CSS variables --ansi-N, --term-fg/bg)
+const PAL = Array.from({ length: 16 }, (_, i) => `var(--ansi-${i})`);
+const DEF_FG = 'var(--term-fg)', DEF_BG = 'var(--term-bg)';
 
 function color256(n) {
   if (n < 16) return PAL[n];
