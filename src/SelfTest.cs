@@ -24,6 +24,7 @@ public static class SelfTest
         {
             ("expand vars + quoting", Vars),
             ("shell round-trip (no injection)", ShellRoundTrip),
+            ("powershell -> native argv round-trip", PsNativeRoundTrip),
             ("remove var", RemoveVar),
             ("clean terminal text", Clean),
             ("time format", Time),
@@ -51,8 +52,9 @@ public static class SelfTest
         Eq(Util.ExpandVars("run 'a $PROMPT'", Lk, p), "run 'a it'\\''s \"x\" $(rm -rf ~) `id`'", "posix inside single quotes");
         Eq(Util.ExpandVars("a ${PROMPT}b $HOME $SEC_PROMPT-", Lk, null), "a it's \"x\" $(rm -rf ~) `id`b $HOME S-", "plain expansion");
         var ps = QuoteStyle.PowerShell;
-        Eq(Util.ExpandVars("x \"$PROMPT\"", Lk, ps), "x \"it's `\"x`\" `$(rm -rf ~) ``id``\"", "powershell double quotes");
-        Eq(Util.ExpandVars("x $PROMPT", Lk, ps), "x 'it''s \"x\" $(rm -rf ~) `id`'", "powershell unquoted");
+        // PowerShell: values are also pre-escaped for the native program's argv parser (\" for quotes)
+        Eq(Util.ExpandVars("x \"$PROMPT\"", Lk, ps), "x \"it's \\`\"x\\`\" `$(rm -rf ~) ``id``\"", "powershell double quotes");
+        Eq(Util.ExpandVars("x $PROMPT", Lk, ps), "x 'it''s \\\"x\\\" $(rm -rf ~) `id`'", "powershell unquoted");
         Eq(Util.Quote("a'b\nc", ps), "'a''b\nc'", "powershell quote");
         Eq(Util.QuoteWinArg("a b\"c\\"), "\"a b\\\"c\\\\\"", "windows argv quoting");
     }
@@ -72,6 +74,68 @@ public static class SelfTest
             var output = proc.StandardOutput.ReadToEnd();
             proc.WaitForExit();
             Eq(output, prefix + nasty, $"sh round-trip of {tpl}");
+        }
+    }
+
+    /// Windows PowerShell 5.1 "Legacy" native argument passing (NativeCommandParameterBinder.NeedQuotes):
+    /// wrap in "…" when there is whitespace outside (unescaped) double quotes; nothing is escaped.
+    static string PsLegacyPass(string arg)
+    {
+        bool afterBackslash = false;
+        int quotes = 0;
+        foreach (var c in arg)
+        {
+            if (c == '"' && !afterBackslash) quotes++;
+            else if (char.IsWhiteSpace(c) && quotes % 2 == 0) return "\"" + arg + "\"";
+            afterBackslash = c == '\\';
+        }
+        return arg;
+    }
+
+    /// Windows command-line -> argv as MSVC CRT / Rust std / Go parse it.
+    static List<string> WinArgv(string cmdline)
+    {
+        var args = new List<string>();
+        int i = 0, n = cmdline.Length;
+        while (true)
+        {
+            while (i < n && cmdline[i] is ' ' or '\t') i++;
+            if (i >= n) break;
+            var cur = new StringBuilder();
+            bool inQ = false;
+            while (i < n)
+            {
+                int bs = 0;
+                while (i < n && cmdline[i] == '\\') { bs++; i++; }
+                if (i < n && cmdline[i] == '"')
+                {
+                    cur.Append('\\', bs / 2);
+                    if (bs % 2 == 1) { cur.Append('"'); i++; continue; }
+                    if (inQ && i + 1 < n && cmdline[i + 1] == '"') { cur.Append('"'); i += 2; continue; }
+                    inQ = !inQ; i++; continue;
+                }
+                cur.Append('\\', bs);
+                if (i >= n) break;
+                if (!inQ && cmdline[i] is ' ' or '\t') break;
+                cur.Append(cmdline[i++]);
+            }
+            args.Add(cur.ToString());
+        }
+        return args;
+    }
+
+    static void PsNativeRoundTrip()
+    {
+        foreach (var v in new[]
+        {
+            "plain", "two words", "it's \"quoted\" text", "\"\"", "a\\b c", "a\\\"b", "ends with \\", "ends\\\\",
+            "multi\nline \"x\"\n- item 'y'\n\tend", "\\\\server\\share \"a b\" \\", "--flag-looking \"text\"", "`$(x)` ${y} %z% ^&|<>",
+        })
+        {
+            var argv = WinArgv("kiro-cli chat " + PsLegacyPass(Util.PsNativeEscape(v)));
+            var expected = v.EndsWith('\\') && v.Any(char.IsWhiteSpace) ? v + " " : v;
+            Eq(argv.Count, 3, $"single argument for {v.Replace("\n", "\\n")}");
+            if (argv.Count == 3) Eq(argv[2], expected, "value survives PowerShell + argv parsing");
         }
     }
 

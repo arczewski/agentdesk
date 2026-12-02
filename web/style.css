@@ -488,3 +488,9 @@ table.kv td:first-child { color: var(--fg3); white-space: nowrap; }
 .btn.rv-btn.yes { color: var(--green); border-color: var(--green); }
 .btn.rv-btn.stale { color: var(--yellow); }
 .section-title .grow { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------------------------------------------------------------- waiting indicators */
+.spin { display: inline-block; flex: none; border: 2px solid color-mix(in srgb, currentColor 25%, transparent); border-top-color: currentColor; border-radius: 50%; animation: spin .7s linear infinite; vertical-align: -2px; box-sizing: border-box; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.btn.busy { display: inline-flex; align-items: center; gap: 7px; opacity: .9; }
+.loading-block { display: flex; align-items: center; gap: 12px; padding: 28px 8px; color: var(--fg2); min-height: 120px; }

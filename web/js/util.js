@@ -71,7 +71,7 @@ export async function api(path, body) {
 }
 
 export function toast(msg, kind = 'info', ms = 4500) {
-  const t = h('div', { class: `toast ${kind}` }, String(msg));
+  const t = h('div', { class: `toast ${kind}` }, msg instanceof Node ? msg : String(msg));
   document.getElementById('toasts').appendChild(t);
   const close = () => t.remove();
   t.addEventListener('click', close);
@@ -90,25 +90,47 @@ export function guard(fn) {
  * Show a modal. buttons: [{label, primary, danger, onClick(close) -> false keeps it open}]
  * Returns {close, el}.
  */
+/** Small rotating spinner. */
+export function spinner(size = 14) {
+  return h('span', { class: 'spin', style: { width: size + 'px', height: size + 'px' } });
+}
+
 export function modal({ title, body, buttons = [], wide = false, xwide = false, onClose, footLeft }) {
   const root = document.getElementById('modal-root');
   let closed = false;
+  let busy = false;
   const close = () => { if (closed) return; closed = true; back.remove(); document.removeEventListener('keydown', onKey, true); onClose && onClose(); };
-  const foot = h('div', { class: 'modal-foot' }, footLeft ? [footLeft, h('div', { class: 'grow' })] : null,
-    buttons.map(b => h('button', {
+  const btnEls = buttons.map(b => {
+    const el = h('button', {
       class: `btn ${b.primary ? 'primary' : ''} ${b.danger ? 'danger' : ''}`,
+      disabled: !!b.disabled,
       onclick: async () => {
+        if (busy) return;
         if (!b.onClick) return close();
+        // while an async action runs: spinner on the button, all buttons disabled (no double launch)
+        busy = true;
+        const label = [...el.childNodes];
+        const was = btnEls.map(x => x.disabled);
+        const t = setTimeout(() => { if (!closed) { el.classList.add('busy'); el.replaceChildren(spinner(13), b.busyLabel || b.label); } }, 120);
+        btnEls.forEach(x => { x.disabled = true; });
         try { const r = await b.onClick(close); if (r !== false) close(); } catch (e) { errToast(e); }
+        finally {
+          clearTimeout(t);
+          busy = false;
+          if (!closed) { el.classList.remove('busy'); el.replaceChildren(...label); btnEls.forEach((x, i) => { x.disabled = was[i]; }); }
+        }
       },
-    }, b.label)));
+    }, b.label);
+    return el;
+  });
+  const foot = h('div', { class: 'modal-foot' }, footLeft ? [footLeft, h('div', { class: 'grow' })] : null, btnEls);
   const m = h('div', { class: `modal ${wide ? 'wide' : ''} ${xwide ? 'xwide' : ''}` },
     h('div', { class: 'modal-head' }, title),
     h('div', { class: 'modal-body' }, body),
     buttons.length ? foot : null);
   const back = h('div', { class: 'backdrop', onmousedown: (e) => { if (e.target === back) close(); } }, m);
   const onKey = (e) => {
-    if (e.key === 'Escape') { e.stopPropagation(); close(); }
+    if (e.key === 'Escape') { e.stopPropagation(); if (!busy) close(); }
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       const p = buttons.find(b => b.primary);
       if (p) { e.preventDefault(); foot.querySelector('.btn.primary')?.click(); }
@@ -117,7 +139,7 @@ export function modal({ title, body, buttons = [], wide = false, xwide = false, 
   document.addEventListener('keydown', onKey, true);
   root.appendChild(back);
   setTimeout(() => { const f = m.querySelector('[autofocus]') || m.querySelector('textarea, input, select'); f && f.focus(); }, 0);
-  return { close, el: m };
+  return { close, el: m, buttons: btnEls, body: m.querySelector('.modal-body') };
 }
 
 export function confirmDlg(title, message, { okLabel = 'OK', danger = false } = {}) {

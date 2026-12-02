@@ -9,6 +9,9 @@ public sealed record GitOut(int Code, string Stdout, string Stderr);
 
 public static class Git
 {
+    /// AGENTDESK_TRACE=1 logs every git call with its duration to stderr (diagnosing slow machines).
+    static readonly bool Trace = Environment.GetEnvironmentVariable("AGENTDESK_TRACE") == "1";
+
     public static GitOut Run(string root, IEnumerable<string> args, IDictionary<string, string>? env = null, string? stdin = null)
     {
         var psi = new ProcessStartInfo("git")
@@ -27,6 +30,7 @@ public static class Git
         psi.Environment["GIT_EDITOR"] = ":";
         psi.Environment["GIT_MERGE_AUTOEDIT"] = "no";
         if (env != null) foreach (var (k, v) in env) psi.Environment[k] = v;
+        var sw = Trace ? Stopwatch.StartNew() : null;
         try
         {
             using var p = Process.Start(psi)!;
@@ -35,6 +39,7 @@ public static class Git
             if (stdin != null) p.StandardInput.Write(stdin);
             p.StandardInput.Close();
             p.WaitForExit();
+            if (sw != null) Console.Error.WriteLine($"[git {sw.ElapsedMilliseconds,5} ms] {string.Join(' ', args)}");
             return new GitOut(p.ExitCode, so.Result, se.Result);
         }
         catch (Exception e)
@@ -334,7 +339,7 @@ public static class Git
     /// Everything the compare view needs. `to` empty = working tree (incl. uncommitted + untracked).
     /// dots = 3 compares against the merge base (what GitLab/GitHub merge requests show), also for the
     /// working tree; dots = 2 compares against the tip of `from` as it is now.
-    public static JsonObject Compare(string root, string from, string to, int dots)
+    public static JsonObject Compare(string root, string from, string to, int dots, bool fingerprints = true)
     {
         string Short(string r) => Run(root, "rev-parse", "--short", r).Stdout.Trim();
         var toRef = to.Length == 0 ? "HEAD" : to;
@@ -357,7 +362,17 @@ public static class Git
         var counts = Numstat(stat);
         long adds = 0, dels = 0;
         var files = new JsonArray();
-        foreach (var f0 in filesJson["files"].Items())
+        // folder path first, then file name (files in the root come first), case-insensitive
+        static (string, string) SortKey(string p)
+        {
+            int i = p.LastIndexOf('/');
+            return i < 0 ? ("", p) : (p[..i], p[(i + 1)..]);
+        }
+        var ordered = filesJson["files"].Items()
+            .OrderBy(f => SortKey(f.S("path")).Item1, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(f => SortKey(f.S("path")).Item2, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        foreach (var f0 in ordered)
         {
             var f = (JsonObject)f0!.DeepClone();
             var p = f.S("path");
@@ -380,8 +395,11 @@ public static class Git
             f["del"] = c.Item2;
             files.Add(f);
         }
-        var fps = Fingerprints(root, to, files.Select(f => f.S("path")).ToList());
-        foreach (var f in files.OfType<JsonObject>()) f["fp"] = fps.GetValueOrDefault(f.S("path"), "");
+        if (fingerprints)
+        {
+            var fps = Fingerprints(root, to, files.Select(f => f.S("path")).ToList());
+            foreach (var f in files.OfType<JsonObject>()) f["fp"] = fps.GetValueOrDefault(f.S("path"), "");
+        }
         var logRange = dots == 2 && to.Length > 0 ? $"{from}..{toRef}" : $"{(mb.Length == 0 ? from : mb)}..{toRef}";
         return new JsonObject
         {

@@ -32,7 +32,7 @@ Usage: agentdesk [PROJECT_DIR] [--port N] [--no-open] [--bind ADDR] [--allow-hos
   --allow-host HOST:PORT extra accepted Host header, e.g. when a container port is mapped to another host port (repeatable)
   --self-test            run the built-in tests and exit
 
-Environment: AGENTDESK_BIND, AGENTDESK_PORT, AGENTDESK_ALLOW_HOSTS (comma separated), AGENTDESK_TOKEN (fixed token, 32+ chars)
+Environment: AGENTDESK_BIND, AGENTDESK_PORT, AGENTDESK_ALLOW_HOSTS (comma separated), AGENTDESK_TOKEN (fixed token, 32+ chars), AGENTDESK_TRACE=1 (log git calls with timings)
 """);
     }
 

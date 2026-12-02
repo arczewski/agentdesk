@@ -136,9 +136,36 @@ public static class Util
 
     enum Q { Out, Single, Double }
 
+    /// Escape a value so a native Windows program (MSVC / Rust / Go argv parsing) receives it verbatim
+    /// when PowerShell passes it on in *Legacy* argument mode (Windows PowerShell 5.1's only mode; 7.x is
+    /// pinned to it by <see cref="PsPreamble"/>). Legacy mode wraps an argument containing whitespace in
+    /// "…" but does not escape embedded quotes, so `say "hi"` would otherwise split into several arguments.
+    public static string PsNativeEscape(string s)
+    {
+        var o = new StringBuilder(s.Length + 16);
+        int bs = 0;
+        foreach (var c in s)
+        {
+            if (c == '\\') { bs++; continue; }
+            if (c == '"') { o.Append('\\', bs * 2 + 1).Append('"'); bs = 0; continue; }
+            o.Append('\\', bs).Append(c);
+            bs = 0;
+        }
+        o.Append('\\', bs);
+        // a trailing backslash would escape the closing quote PowerShell adds around arguments with
+        // whitespace (5.1 does not double it, 7.x does): end with a space instead
+        if (bs > 0 && s.Any(char.IsWhiteSpace)) o.Append(' ');
+        return o.ToString();
+    }
+
+    /// Prepended to every PowerShell command: makes PowerShell 7.3+ pass native arguments like 5.1 does,
+    /// so <see cref="PsNativeEscape"/> is correct for both. A harmless unused variable on 5.1.
+    public const string PsPreamble = "$PSNativeCommandArgumentPassing = 'Legacy'\n";
+
     /// Quote/escape a substituted value for the shell quoting context it lands in.
     static string QuoteIn(string val, QuoteStyle style, Q q)
     {
+        if (style == QuoteStyle.PowerShell) val = PsNativeEscape(val);
         if (q == Q.Out) return Quote(val, style);
         var o = new StringBuilder(val.Length + 8);
         switch (style)

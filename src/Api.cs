@@ -947,7 +947,7 @@ public static class Api
     static JsonObject RunPreview(App app, JsonNode b)
     {
         var s = app.Store.Load(b.S("sessionId"));
-        var p = app.PrepareRun(s, b.S("action"), b.S("details"), null);
+        var p = app.Preview(s, b.S("action"), b.S("details"));
         return new JsonObject
         {
             ["round"] = p.N, ["prompt"] = p.Prompt, ["commandTemplate"] = p.CommandTemplate, ["argv0"] = p.Argv.FirstOrDefault() ?? "",

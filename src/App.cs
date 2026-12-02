@@ -12,6 +12,9 @@ public sealed class Prepared
     public List<string> CommentIds = [];
     public JsonObject Compare = new();
     public List<string> Warnings = [];
+    public Dictionary<string, string> Vars = [];
+    public string Key = "";
+    public DateTime At = DateTime.UtcNow;
 }
 
 public sealed class App
@@ -136,13 +139,13 @@ public sealed class App
         var sh = Shell(settings);
         var style = Util.QuoteStyleFor(sh[0]);
         var cmd = Prompt.ExpandCommand(template, vars, settings, style);
-        if (style == QuoteStyle.PowerShell && sh[^1].Equals("-command", StringComparison.OrdinalIgnoreCase))
+        if (style == QuoteStyle.PowerShell && sh[^1].ToLowerInvariant() is "-command" or "-c")
         {
-            // -EncodedCommand avoids every PowerShell quoting pitfall
+            // -EncodedCommand avoids every quoting pitfall between us and PowerShell itself
             sh[^1] = "-EncodedCommand";
-            sh.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(cmd)));
+            sh.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(Util.PsPreamble + cmd)));
         }
-        else sh.Add(cmd);
+        else sh.Add(style == QuoteStyle.PowerShell ? Util.PsPreamble + cmd : cmd);
         return (sh, cmd);
     }
 
@@ -177,7 +180,7 @@ public sealed class App
         var promptFile = Path.Combine(sdir, RoundFile(n, "prompt.md"));
         var defaultBase = Git.DefaultBase(root, settings.S("baseBranch"));
         var (cmpFrom, cmpTo, cmpDots) = Prompt.CompareSpec(session, defaultBase);
-        var compare = Git.Compare(root, cmpFrom, cmpTo, cmpDots);
+        var compare = Git.Compare(root, cmpFrom, cmpTo, cmpDots, fingerprints: false);
         var compareText = Prompt.CompareText(compare, Git.CurrentBranch(root));
         if (string.IsNullOrWhiteSpace(details)) details = session.S("details");
         var comments = Prompt.SelectComments(session, action);
@@ -232,8 +235,39 @@ public sealed class App
             N = n, Prompt = promptText, Command = command, CommandTemplate = commandTemplate, Argv = argv,
             PromptFile = promptFile, ResponseFile = responseFile, CommentIds = comments.Select(c => c.S("id")).ToList(),
             Details = details, Base = cmpFrom, Compare = new JsonObject { ["from"] = cmpFrom, ["to"] = cmpTo, ["dots"] = cmpDots },
-            Warnings = warnings,
+            Warnings = warnings, Vars = vars, Key = PreparedKey(sid, action, details, n),
         };
+    }
+
+    // The last preview, reused by StartRun so launching does not redo all the git work (slow on
+    // Windows) and launches exactly what the preview showed.
+    Prepared? _preview;
+    static string PreparedKey(string sid, string action, string details, long n) => $"{sid}\n{action}\n{n}\n{details}";
+
+    public Prepared Preview(JsonObject session, string action, string details)
+    {
+        var p = PrepareRun(session, action, details, null);
+        p.Key = PreparedKey(session.S("id"), action, details, p.N);
+        _preview = p;
+        return p;
+    }
+
+    /// Reuse the preview when it is for the same session/action/details/round and recent; else prepare anew.
+    Prepared PrepareForStart(JsonObject session, string action, string details, string? promptOverride)
+    {
+        var cached = _preview;
+        long n = session["rounds"].Items().Count() + 1;
+        if (cached is null || cached.Key != PreparedKey(session.S("id"), action, details, n) || DateTime.UtcNow - cached.At > TimeSpan.FromMinutes(30))
+            return PrepareRun(session, action, details, promptOverride);
+        _preview = null;
+        if (string.IsNullOrWhiteSpace(promptOverride)) return cached;
+        var vars = new Dictionary<string, string>(cached.Vars) { ["PROMPT"] = promptOverride! };
+        var (argv, command) = CommandArgv(Settings(), cached.CommandTemplate, vars);
+        cached.Prompt = promptOverride!;
+        cached.Argv = argv;
+        cached.Command = command;
+        cached.Vars = vars;
+        return cached;
     }
 
     public JsonObject StartRun(string sid, string action, string details, string? promptOverride, int cols, int rows)
@@ -243,7 +277,7 @@ public sealed class App
         lock (Lock)
         {
             var session = Store.Load(sid);
-            p = PrepareRun(session, action, details, promptOverride);
+            p = PrepareForStart(session, action, details, promptOverride);
             var sdir = Store.SessionDir(sid);
             Directory.CreateDirectory(sdir);
             File.WriteAllText(p.PromptFile, p.Prompt);

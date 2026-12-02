@@ -1,7 +1,7 @@
 // Review sessions: comments, agent runs (review / fix / implement / adapt), hooks, history.
 
 import { icon } from './icons.js';
-import { h, api, S, app, toast, guard, clear, modal, confirmDlg, promptDlg, section, ago, fmtDate, statusLabel, lsGet, lsSet, qs } from './util.js';
+import { h, api, S, app, toast, guard, clear, modal, spinner, confirmDlg, promptDlg, section, ago, fmtDate, statusLabel, lsGet, lsSet, qs } from './util.js';
 
 // ------------------------------------------------------------------ helpers
 
@@ -250,41 +250,56 @@ export async function runAction(action) {
     }
   }
   await runHooks(`pre-${action}`, { SESSION_ID: s.id }, s.id);
-  const pv = await api('/api/run/preview', { sessionId: s.id, action, details });
+  let pv = null;
   const launch = async (promptText) => {
     const { cols, rows } = app.terms.size();
     const body = { sessionId: s.id, action, details, cols, rows };
-    if (promptText !== null && promptText !== pv.prompt) body.prompt = promptText;
+    if (promptText !== null && pv && promptText !== pv.prompt) body.prompt = promptText;
     const r = await api('/api/run/start', body);
     for (const w of r.warnings || []) toast(w, 'warn', 9000);
     await app.terms.add(r.term, true);
     if (action === 'adapt') app.openSession(s.id);
     runHooks(`post-${action}`, { SESSION_ID: s.id }, s.id).catch(() => {});
   };
-  if (lsGet('skipPreview', false)) return launch(null);
-  const ta = h('textarea', { class: 'prompt', value: pv.prompt, spellcheck: 'false' });
+  if (lsGet('skipPreview', false)) {
+    const done = toast(h('span', { class: 'row', style: { gap: '8px' } }, spinner(13), `Launching ${action}…`), 'info', 0);
+    try { return await launch(null); } finally { done(); }
+  }
+  // open the dialog at once; the prompt (git compare, comments, history) is filled in when ready
   const skip = h('input', { type: 'checkbox' });
-  modal({
-    title: `${ACTION_LABEL[action]} — round ${pv.round}`,
+  const dlg = modal({
+    title: `${ACTION_LABEL[action]}`,
     xwide: true,
-    body: [
-      h('table', { class: 'kv' },
-        h('tr', null, h('td', null, 'Session'), h('td', null, s.title)),
-        h('tr', null, h('td', null, 'Command'), h('td', { class: 'mono' }, pv.commandTemplate)),
-        action !== 'adapt' ? h('tr', null, h('td', null, 'Comparing'), h('td', { class: 'mono' }, compareLabel(pv.compare) || pv.base)) : null,
-        h('tr', null, h('td', null, 'Comments included'), h('td', null, String(pv.comments)))),
-      (pv.warnings || []).map(w => h('div', { class: 'warn' }, 'Warning: ' + w)),
-      h('div', { class: 'hint' }, 'This is the exact $PROMPT (template + comments + history + steering). Edit it if needed — the version you launch is stored in the session.'),
-      ta,
-    ],
+    body: h('div', { class: 'loading-block' }, spinner(18), h('div', null, h('div', null, 'Preparing the prompt…'),
+      h('div', { class: 'muted', style: { fontSize: '12px' } }, 'Collecting the changes, comments, history and steering.'))),
     footLeft: h('label', { class: 'chk' }, skip, 'Don\'t show this preview again'),
     buttons: [{ label: 'Cancel' }, {
-      label: `Launch ${action}`, primary: true, onClick: async () => {
+      label: `Launch ${action}`, busyLabel: 'Launching…', primary: true, disabled: true, onClick: async () => {
         if (skip.checked) lsSet('skipPreview', true);
-        await launch(ta.value);
+        await launch(dlg.ta ? dlg.ta.value : null);
       },
     }],
   });
+  try {
+    pv = await api('/api/run/preview', { sessionId: s.id, action, details });
+  } catch (e) {
+    clear(dlg.body).append(h('div', { class: 'warn' }, `Could not prepare the prompt: ${e.message}`));
+    return;
+  }
+  if (!dlg.el.isConnected) return; // cancelled while preparing
+  dlg.el.querySelector('.modal-head').textContent = `${ACTION_LABEL[action]} — round ${pv.round}`;
+  dlg.ta = h('textarea', { class: 'prompt', value: pv.prompt, spellcheck: 'false' });
+  clear(dlg.body).append(
+    h('table', { class: 'kv' },
+      h('tr', null, h('td', null, 'Session'), h('td', null, s.title)),
+      h('tr', null, h('td', null, 'Command'), h('td', { class: 'mono' }, pv.commandTemplate)),
+      action !== 'adapt' ? h('tr', null, h('td', null, 'Comparing'), h('td', { class: 'mono' }, compareLabel(pv.compare) || pv.base)) : null,
+      h('tr', null, h('td', null, 'Comments included'), h('td', null, String(pv.comments)))),
+    (pv.warnings || []).map(w => h('div', { class: 'warn' }, 'Warning: ' + w)),
+    h('div', { class: 'hint' }, 'This is the exact $PROMPT (template + comments + history + steering). Edit it if needed — the version you launch is stored in the session.'),
+    dlg.ta);
+  dlg.buttons[1].disabled = false;
+  dlg.ta.focus();
 }
 
 // ------------------------------------------------------------------ sidebar: active session
