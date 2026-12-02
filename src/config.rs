@@ -6,9 +6,11 @@ use std::path::Path;
 
 pub const DIR_NAME: &str = ".agentdesk";
 
-pub const REVIEW_PROMPT: &str = r#"You are an expert code reviewer working in the repository at $PROJECT_DIR (branch: $BRANCH, base: $BASE).
+pub const REVIEW_PROMPT: &str = r#"You are an expert code reviewer working in the repository at $PROJECT_DIR (checked-out branch: $BRANCH).
 
-Review the changes of this branch against the base (`git diff $BASE...HEAD`) together with any uncommitted work (`git status`, `git diff`, `git diff --cached`). Focus on correctness, security, error handling, performance, readability and test coverage.
+$COMPARE
+
+Review exactly these changes. Focus on correctness, security, error handling, performance, readability and test coverage.
 
 $COMMENTS
 

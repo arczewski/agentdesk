@@ -86,9 +86,26 @@ fn collapse_blank(s: &str) -> String {
     out.trim_end().to_string()
 }
 
+/// Numbered lines around `line..=end` with a `>` marker, from file text.
+pub fn snippet_from_text(text: &str, line: i64, end: i64) -> String {
+    let end = end.max(line);
+    let lines: Vec<&str> = text.lines().collect();
+    let from = (line - 3).max(1) as usize;
+    let to = ((end + 2) as usize).min(lines.len());
+    let mut out = String::new();
+    for n in from..=to {
+        if let Some(l) = lines.get(n - 1) {
+            let mark = if (n as i64) >= line && (n as i64) <= end { ">" } else { " " };
+            out.push_str(&format!("{}{:>5} | {}\n", mark, n, l));
+        }
+    }
+    out
+}
+
 fn snippet(root: &Path, c: &Json) -> String {
     let stored = c.get("snippet").str();
-    if c.get("side").str() == "old" {
+    // comments on old lines or on another ref (compare views) keep the snippet captured when added
+    if c.get("side").str() == "old" || !c.get("ref").str().is_empty() {
         return stored.to_string();
     }
     let line = c.get("line").i64();
@@ -121,9 +138,81 @@ fn loc(c: &Json) -> String {
             s.push_str(&format!("-{}", e));
         }
     }
+    let r = c.get("ref").str();
     if c.get("side").str() == "old" {
-        s.push_str(" (line in the base/old version)");
+        s.push_str(&format!(" (line in the {} version)", if r.is_empty() { "base/old" } else { "base" }));
+    } else if !r.is_empty() {
+        s.push_str(&format!(" @ {}", r));
     }
+    s
+}
+
+/// The comparison a review session looks at: (from, to, dots); empty `to` = working tree.
+pub fn compare_spec(session: &Json, default_base: &str) -> (String, String, u8) {
+    let c = session.get("compare");
+    let from = if !c.get("from").str().is_empty() {
+        c.get("from").str().to_string()
+    } else if !session.get("base").str().is_empty() {
+        session.get("base").str().to_string()
+    } else {
+        default_base.to_string()
+    };
+    let dots = if c.get("dots").i64() == 2 { 2 } else { 3 };
+    (from, c.get("to").str().to_string(), dots)
+}
+
+pub fn compare_label(from: &str, to: &str, dots: u8) -> String {
+    if to.is_empty() {
+        format!("{} → working tree", from)
+    } else {
+        format!("{}{}{}", from, if dots == 2 { ".." } else { "..." }, to)
+    }
+}
+
+/// "## What to review" block injected into review/fix prompts ($COMPARE).
+pub fn compare_text(cmp: &Json, branch: &str) -> String {
+    let from = cmp.get("from").str();
+    let to = cmp.get("to").str();
+    let dots = if cmp.get("dots").i64() == 2 { 2u8 } else { 3u8 };
+    let mut s = String::from("## What to review\n");
+    if to.is_empty() {
+        s.push_str(&format!(
+            "Compare `{from}` with the working tree of `{branch}`: everything that differs between `{from}` and the files on disk, including uncommitted and untracked work.\nSee it with `git diff {from}` (plus `git status` for untracked files; `git diff {from}...HEAD` shows only the committed part).\n"
+        ));
+    } else {
+        let range = format!("{}{}{}", from, if dots == 2 { ".." } else { "..." }, to);
+        let what = if dots == 2 {
+            format!("the full difference between `{from}` and `{to}`")
+        } else {
+            format!("the changes made on `{to}` since it diverged from `{from}` (merge base {})", cmp.get("mergeBase").str())
+        };
+        s.push_str(&format!("Compare `{to}` against `{from}`: {what}.\nSee it with `git diff {range}` (add `--stat` for an overview).\n"));
+        if to == branch {
+            s.push_str(&format!("`{to}` is the checked-out branch, so the files on disk show its version (plus any uncommitted edits).\n"));
+        } else {
+            s.push_str(&format!("The working tree is checked out on `{branch}`, not `{to}`: read `{to}`'s files with `git show {to}:<path>` and do not switch branches.\n"));
+        }
+    }
+    let files = cmp.get("files").items();
+    if !files.is_empty() {
+        s.push_str(&format!("\nChanged files ({}, +{} −{}):\n", files.len(), cmp.get("add").i64(), cmp.get("del").i64()));
+        for f in files.iter().take(300) {
+            let st = if f.get("status").str() == "?" { "A" } else { f.get("status").str() };
+            let counts = if f.get("add").i64() < 0 { " (binary)".to_string() } else { format!(" (+{} −{})", f.get("add").i64(), f.get("del").i64()) };
+            if f.get("orig").str().is_empty() {
+                s.push_str(&format!("{}  {}{}\n", st, f.get("path").str(), counts));
+            } else {
+                s.push_str(&format!("{}  {} → {}{}\n", st, f.get("orig").str(), f.get("path").str(), counts));
+            }
+        }
+        if files.len() > 300 {
+            s.push_str(&format!("… and {} more\n", files.len() - 300));
+        }
+    } else {
+        s.push_str("\n(no changed files)\n");
+    }
+    let shown = if to.is_empty() { "working tree".to_string() } else { format!("`{}`", to) };
+    s.push_str(&format!("\nLine numbers in the review comments refer to the {shown} version of each file unless marked as base/old lines.\n"));
     s
 }
 
@@ -213,6 +302,10 @@ pub fn format_history(store: &Store, session: &Json, max: usize) -> String {
         ));
         if !r.get("details").str().is_empty() {
             s.push_str(&format!("Task details: {}\n", r.get("details").str()));
+        }
+        if !r.get("compare").get("from").str().is_empty() {
+            let c = r.get("compare");
+            s.push_str(&format!("Compared: {}\n", compare_label(c.get("from").str(), c.get("to").str(), if c.get("dots").i64() == 2 { 2 } else { 3 })));
         }
         s.push_str("Agent response:\n");
         s.push_str(&round_response(store, sid, r, per));

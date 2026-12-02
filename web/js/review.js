@@ -5,14 +5,21 @@ import { h, api, S, app, toast, guard, clear, modal, confirmDlg, promptDlg, sect
 
 // ------------------------------------------------------------------ helpers
 
-export function commentsFor(path) {
-  return S.session ? (S.session.comments || []).filter(c => c.file === path) : [];
+/** Comments on a file, for the version identified by `ref` ('' = working tree). */
+export function commentsFor(path, ref = '') {
+  return S.session ? (S.session.comments || []).filter(c => c.file === path && (c.ref || '') === ref) : [];
+}
+
+export function compareLabel(c) {
+  if (!c || !c.from) return '';
+  return c.to ? `${c.from}${c.dots === 2 ? '..' : '...'}${c.to}` : `${c.from} → working tree`;
 }
 
 function loc(c) {
   let s = c.file || '(general)';
   if (c.line) s += `:${c.line}${c.endLine && c.endLine > c.line ? '-' + c.endLine : ''}`;
   if (c.side === 'old') s += ' (old)';
+  else if (c.ref) s += ` @ ${c.ref}`;
   return s;
 }
 
@@ -123,18 +130,19 @@ export async function ensureSession(kind = 'review') {
   return newSessionDialog(kind);
 }
 
-export async function addCommentFlow({ file, line, endLine = 0, side = 'new', snippet = '' }) {
+export async function addCommentFlow({ file, line, endLine = 0, side = 'new', snippet = '', ref = '', oldRef = '', oldFile = '', onAdded }) {
   const s = await ensureSession('review');
   if (!s) return;
   const ta = h('textarea', { rows: 6, placeholder: 'Your review comment… (Ctrl/Cmd+Enter to add)', autofocus: true });
   modal({
-    title: h('span', null, 'Comment on ', h('span', { class: 'mono' }, `${file}:${line}${endLine > line ? '-' + endLine : ''}${side === 'old' ? ' (old)' : ''}`)),
+    title: h('span', null, 'Comment on ', h('span', { class: 'mono' }, `${file}:${line}${endLine > line ? '-' + endLine : ''}${side === 'old' ? ' (old)' : ref ? ` @ ${ref}` : ''}`)),
     body: [snippet ? h('pre', { class: 'block', style: { maxHeight: '160px' } }, snippet) : null, ta,
       h('div', { class: 'hint' }, `Session: ${s.title}`)],
     buttons: [{ label: 'Cancel' }, {
       label: 'Add comment', primary: true, onClick: async () => {
         if (!ta.value.trim()) return false;
-        await api('/api/comment/add', { sessionId: s.id, file, line, endLine, side, text: ta.value, snippet });
+        await api('/api/comment/add', { sessionId: s.id, file, line, endLine, side, text: ta.value, snippet, ref, oldRef, oldFile });
+        if (onAdded) await onAdded();
       },
     }],
   });
@@ -209,7 +217,7 @@ export async function runAction(action) {
       h('table', { class: 'kv' },
         h('tr', null, h('td', null, 'Session'), h('td', null, s.title)),
         h('tr', null, h('td', null, 'Command'), h('td', { class: 'mono' }, pv.commandTemplate)),
-        action !== 'adapt' ? h('tr', null, h('td', null, 'Base'), h('td', { class: 'mono' }, pv.base)) : null,
+        action !== 'adapt' ? h('tr', null, h('td', null, 'Comparing'), h('td', { class: 'mono' }, compareLabel(pv.compare) || pv.base)) : null,
         h('tr', null, h('td', null, 'Comments included'), h('td', null, String(pv.comments)))),
       (pv.warnings || []).map(w => h('div', { class: 'warn' }, 'Warning: ' + w)),
       h('div', { class: 'hint' }, 'This is the exact $PROMPT (template + comments + history + steering). Edit it if needed — the version you launch is stored in the session.'),
@@ -237,8 +245,8 @@ export class ReviewPanel {
   async refreshChanges() {
     const s = S.session;
     if (!s || s.kind === 'adapt' || !S.state.isRepo) { this.changes = null; return; }
-    const base = s.base || (await api('/api/git/defaultbase')).base;
-    try { this.changes = { base, ...(await api(`/api/git/changes?${qs({ base })}`)) }; } catch (e) { this.changes = { base, files: [], error: e.message }; }
+    const spec = s.compare && s.compare.from ? s.compare : { from: s.base || (await api('/api/git/defaultbase')).base, to: '', dots: 3 };
+    try { this.changes = { spec, ...(await api(`/api/git/compare?${qs(spec)}`)) }; } catch (e) { this.changes = { spec, files: [], error: e.message }; }
   }
 
   async render(refetch = true) {
@@ -306,23 +314,31 @@ export class ReviewPanel {
       body.append(section(`Rounds (${s.rounds.length})`, list, { key: 'rounds' }));
     }
 
-    // changed files vs base
+    // what this session reviews + changed files
     if (this.changes) {
+      const spec = this.changes.spec;
       const files = this.changes.files || [];
       const list = h('div');
+      list.append(h('div', { class: 'pad col', style: { paddingTop: '2px', gap: '4px' } },
+        h('div', { class: 'row wrap', style: { fontSize: '12px' } },
+          h('span', { class: 'muted' }, 'Reviewing'), h('span', { class: 'mono', style: { color: 'var(--fg)' } }, compareLabel(spec)),
+          h('span', { class: 'add' }, `+${this.changes.add || 0}`), h('span', { class: 'del' }, `−${this.changes.del || 0}`)),
+        h('div', { class: 'row wrap' },
+          h('button', { class: 'btn small', onclick: () => app.openCompare(spec) }, icon('diff', 13), 'Open compare view'),
+          h('button', { class: 'btn small', onclick: guard(() => import('./git.js').then(m => m.compareDialog(spec.from, spec.to, { dots: spec.dots, forSession: true }))) }, 'Change…'),
+          s.compare && s.compare.from ? h('button', { class: 'btn small ghost', title: 'Back to base vs working tree', onclick: guard(() => api('/api/session/update', { id: s.id, resetCompare: true })) }, 'Reset') : null)));
       if (this.changes.error) list.append(h('div', { class: 'pad warn' }, this.changes.error));
+      const ref = spec.to || '';
       for (const f of files) {
-        const n = comments.filter(c => c.file === f.path).length;
-        list.append(h('div', { class: 'list-row', title: f.path, onclick: () => app.openDiff({ mode: 'base', base: this.changes.base, path: f.path, untracked: f.status === '?' }) },
+        const n = comments.filter(c => c.file === f.path && (c.ref || '') === ref).length;
+        list.append(h('div', { class: 'list-row', title: f.path, onclick: () => app.openCompare(spec, f.path) },
           h('span', { class: `stc st-${f.status === '?' ? 'A' : f.status}` }, f.status === '?' ? 'U' : f.status),
           h('span', { class: 'path grow' }, f.path), n ? h('span', { class: 'badge blue' }, String(n)) : null,
-          h('span', { class: 'acts' }, h('button', { class: 'iconbtn', title: 'Open file', onclick: (e) => { e.stopPropagation(); app.openFile(f.path); } }, icon('external')))));
+          f.add >= 0 ? h('span', { class: 'cmp-counts' }, h('span', { class: 'add' }, `+${f.add}`), h('span', { class: 'del' }, `−${f.del}`)) : null,
+          !spec.to ? h('span', { class: 'acts' }, h('button', { class: 'iconbtn', title: 'Open file', onclick: (e) => { e.stopPropagation(); app.openFile(f.path); } }, icon('external'))) : null));
       }
-      if (!files.length && !this.changes.error) list.append(h('div', { class: 'pad muted' }, 'No changes against base.'));
-      body.append(section(`Changes vs ${this.changes.base} (${files.length})`, list, {
-        key: 'changes',
-        actions: [h('button', { class: 'iconbtn', title: 'Open all as one diff', onclick: () => app.openDiff({ mode: 'base', base: this.changes.base, path: '' }) }, icon('layers'))],
-      }));
+      if (!files.length && !this.changes.error) list.append(h('div', { class: 'pad muted' }, 'No changes in this comparison.'));
+      body.append(section(`Changes (${files.length})`, list, { key: 'changes' }));
     }
 
     // comments

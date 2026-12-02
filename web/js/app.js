@@ -10,6 +10,8 @@ import { GitPanel, BranchesView, CommitView, refreshGitStatus, worktreeDialog, a
 import { ReviewPanel, HistoryPanel, SessionView, loadActiveSession, runAction, setActive } from './review.js';
 import { SettingsView } from './settings.js';
 import { SteeringPanel } from './steering.js';
+import { CompareView, rememberCompare } from './compare.js';
+import { compareLabel } from './review.js';
 import { ACTIONS, actionFor, pretty } from './keys.js';
 
 let views = {};
@@ -320,6 +322,39 @@ app.openDiff = async (opts = {}) => {
   openTab({ id, title: `Δ ${path ? basename(path) : (title || 'changes')}`, tooltip: title || path, el: dv.el, obj: dv, onShow: () => {},
     reopen: () => app.openDiff({ mode, path, base, untracked, title }) });
   dv.refresh().catch(errToast);
+};
+
+/** Compare view: B (`to`, '' = working tree) against A (`from`). */
+app.openCompare = async (spec = {}, path = '') => {
+  // reuse an open compare tab for the same comparison (focused group first)
+  const same = [...focused.tabs.values(), ...allTabs()].find(t => t.obj instanceof CompareView && compareLabel(t.obj.spec) === compareLabel({ dots: 3, ...spec }));
+  if (same) {
+    activateTab(same);
+    if (path && path !== same.obj.selected) { same.obj.selected = path; same.obj.renderList(); await same.obj.showFile(); }
+    return;
+  }
+  const v = new CompareView({ ...spec, path });
+  const t = openTab({ id: `compare:${Math.random().toString(36).slice(2)}`, title: v.title(), tooltip: 'Compare', icon: 'diff', el: v.el, obj: v,
+    reopen: () => app.openCompare({ ...v.spec }, v.selected) });
+  v.tabRec = t;
+  try { await v.refresh(); rememberCompare(v.spec); t.tabEl.querySelector('.t').textContent = v.title(); }
+  catch (e) { errToast(e); }
+};
+app.updateCompareTab = (v) => { if (v.tabRec) v.tabRec.tabEl.querySelector('.t').textContent = v.title(); rememberCompare(v.spec); };
+
+/** Make the active review session review this comparison (creating one if needed) and run Review. */
+app.reviewCompare = async (spec) => {
+  if (!spec || !spec.from) { toast('Choose what to compare first', 'warn'); return; }
+  const s = S.session;
+  if (!s || s.status === 'closed' || s.kind === 'adapt') {
+    const created = await api('/api/session/new', { kind: 'review', title: `Review ${spec.to || S.state.branch} vs ${spec.from}`, compare: spec });
+    await setActive(created.id);
+  } else if (compareLabel(s.compare) !== compareLabel(spec)) {
+    await api('/api/session/update', { id: s.id, compare: spec });
+    await loadActiveSession();
+    toast(`Session now reviews ${compareLabel(spec)}`, 'ok');
+  }
+  await runAction('review');
 };
 
 app.openSession = (sid) => {

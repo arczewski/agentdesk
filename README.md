@@ -90,6 +90,17 @@ app-like window without browser chrome, set **Settings → Browser command** to 
     appear inline as agent comments you **accept / reject / edit / reply** to.
   - **Fix** sends your open comments + accepted findings with the fix prompt.
   - Before launch you see (and can edit) the exact `$PROMPT`.
+- **Compare & review branches/commits**: compare branch/commit **B** against
+  **A** — "changes since they diverged" (`A...B`) or the full difference
+  (`A..B`), or A against your working tree. The Compare view lists changed files
+  with status, +/- counts and change bars, the commits in the range, and shows a
+  side-by-side diff per file. Click line numbers to comment (they refer to B's
+  version; the snippet is read from B with `git show`). **Review this
+  comparison** sets it on the active session and runs Review; every review/fix
+  prompt then contains a "What to review" block (`$COMPARE`, also
+  `$COMPARE_FROM` / `$COMPARE_TO`) saying what is compared with what, the git
+  command to see it and the changed files. Open it from Source control → ⋯ →
+  Compare, branch/commit right-click menus, or the Review panel ("Change…").
 - **Implementation mode**: popup for task details → implementation session →
   run; continue with extra instructions; review it afterwards.
 - **Adapt / Improve**: analyses the last N sessions (default 10) and asks the
@@ -162,6 +173,7 @@ Everything is editable in the Settings tab (or as raw JSON).
 | `$PROMPT_FILE` | commands | File containing `$PROMPT` (for very long prompts / Windows) |
 | `$RESPONSE_FILE` | prompts, commands | Where the agent writes its JSON answer |
 | `$<NAME>_PROMPT` | prompts, commands, hooks | A named prompt, e.g. `$SECURITY_PROMPT`, `$REVIEW_PROMPT` (expanded, without steering) |
+| `$COMPARE`, `$COMPARE_FROM`, `$COMPARE_TO` | prompts, commands | What the session compares (block with git command + changed files), and its two sides |
 | `$COMMENTS`, `$HISTORY`, `$DETAILS` | prompt templates | Comments for this action, previous rounds, implementation details |
 | `$SESSIONS`, `$CURRENT_STEERING` | adapt prompt | Recent session summaries, current steering |
 | `$PROJECT_DIR`, `$BRANCH`, `$BASE`, `$SESSION_ID`, `$SESSION_DIR`, `$CONTEXT` | everywhere | Context (also exported as `AD_*` env vars) |

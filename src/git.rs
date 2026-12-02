@@ -358,3 +358,75 @@ pub fn valid_ref(r: &str) -> bool {
         && r.len() < 512
         && !r.chars().any(|c| c.is_control() || c == ' ')
 }
+
+/// Parse `git diff --numstat -z` output into path -> (added, deleted); binary files give (-1, -1).
+fn numstat(out: &str) -> std::collections::HashMap<String, (i64, i64)> {
+    let mut m = std::collections::HashMap::new();
+    let mut it = out.split('\0');
+    while let Some(rec) = it.next() {
+        if rec.is_empty() {
+            continue;
+        }
+        let mut f = rec.splitn(3, '\t');
+        let a = f.next().unwrap_or("");
+        let d = f.next().unwrap_or("");
+        let mut path = f.next().unwrap_or("").to_string();
+        if path.is_empty() {
+            // rename: "a\td\t\0old\0new"
+            let _old = it.next();
+            path = it.next().unwrap_or("").to_string();
+        }
+        let n = |x: &str| x.parse::<i64>().unwrap_or(-1);
+        m.insert(path, (n(a), n(d)));
+    }
+    m
+}
+
+/// Everything the compare view needs. `to` empty = working tree (incl. uncommitted + untracked).
+pub fn compare(root: &Path, from: &str, to: &str, dots: u8) -> Json {
+    let (files_json, stat) = if to.is_empty() {
+        let fj = changed_vs(root, from);
+        let st = run(root, &["diff", "--numstat", "-z", "-M", from, "--"]).stdout;
+        (fj, st)
+    } else {
+        let range = format!("{}{}{}", from, if dots == 2 { ".." } else { "..." }, to);
+        let fj = name_status(root, &range);
+        let st = run(root, &["diff", "--numstat", "-z", "-M", &range, "--"]).stdout;
+        (fj, st)
+    };
+    let counts = numstat(&stat);
+    let (mut adds, mut dels) = (0i64, 0i64);
+    let mut files = Vec::new();
+    for f in files_json.get("files").items() {
+        let mut f = f.clone();
+        let p = f.get("path").str().to_string();
+        let (a, d) = counts.get(&p).copied().unwrap_or_else(|| {
+            if f.get("status").str() == "?" {
+                let lines = std::fs::read(root.join(&p)).map(|b| if b.contains(&0) { -1 } else { b.iter().filter(|c| **c == b'\n').count() as i64 }).unwrap_or(0);
+                (lines, 0)
+            } else {
+                (0, 0)
+            }
+        });
+        if a > 0 {
+            adds += a;
+        }
+        if d > 0 {
+            dels += d;
+        }
+        f.set("add", a);
+        f.set("del", d);
+        files.push(f);
+    }
+    let head = |r: &str| run(root, &["rev-parse", "--short", r]).stdout.trim().to_string();
+    let to_ref = if to.is_empty() { "HEAD" } else { to };
+    let merge_base = run(root, &["merge-base", from, to_ref]).stdout.trim().chars().take(10).collect::<String>();
+    let log_range = if dots == 2 && !to.is_empty() { format!("{}..{}", from, to_ref) } else { format!("{}..{}", if merge_base.is_empty() { from.to_string() } else { merge_base.clone() }, to_ref) };
+    let commits = commits(root, &log_range).get("commits").clone();
+    jobj! {
+        "from" => from, "to" => to, "dots" => dots as i64,
+        "fromHash" => head(from), "toHash" => if to.is_empty() { String::new() } else { head(to) },
+        "mergeBase" => merge_base, "files" => files, "add" => adds, "del" => dels,
+        "commits" => commits, "error" => files_json.get("error").str(),
+    }
+}

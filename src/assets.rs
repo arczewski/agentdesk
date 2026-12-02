@@ -7,6 +7,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("js/icons.js", "text/javascript; charset=utf-8", include_str!("../web/js/icons.js")),
     ("js/keys.js", "text/javascript; charset=utf-8", include_str!("../web/js/keys.js")),
     ("js/highlight.js", "text/javascript; charset=utf-8", include_str!("../web/js/highlight.js")),
+    ("js/compare.js", "text/javascript; charset=utf-8", include_str!("../web/js/compare.js")),
     ("js/util.js", "text/javascript; charset=utf-8", include_str!("../web/js/util.js")),
     ("js/term.js", "text/javascript; charset=utf-8", include_str!("../web/js/term.js")),
     ("js/app.js", "text/javascript; charset=utf-8", include_str!("../web/js/app.js")),

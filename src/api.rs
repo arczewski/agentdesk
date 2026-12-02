@@ -8,6 +8,7 @@ use crate::git;
 use crate::http::{Reply, Request, Response};
 use crate::json::Json;
 use crate::jobj;
+use crate::prompt;
 use crate::util;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -117,6 +118,7 @@ pub fn handle(app: &Arc<App>, req: &Request) -> Reply {
         ("GET", "/api/git/commits") => checked_ref(req.q("range")).map(|r| git::commits(&app.root(), r)),
         ("GET", "/api/git/changes") => checked_ref(req.q("base")).map(|r| git::changed_vs(&app.root(), r)),
         ("GET", "/api/git/namestatus") => checked_ref(req.q("range")).map(|r| git::name_status(&app.root(), r)),
+        ("GET", "/api/git/compare") => git_compare(app, req),
         ("GET", "/api/git/defaultbase") => Ok(jobj! {"base" => git::default_base(&app.root(), app.settings().get("baseBranch").str())}),
         ("POST", "/api/git/stage") => git_paths(app, &b, &["add", "-A", "--"]),
         ("POST", "/api/git/unstage") => git_unstage(app, &b),
@@ -859,8 +861,10 @@ fn session_new(app: &App, b: &Json) -> R {
     } else {
         b.get("title").str().trim().to_string()
     };
+    let compare = parse_compare(b.get("compare"))?;
+    let base = if compare.is_null() { base.to_string() } else { compare.get("from").str().to_string() };
     let extra = jobj! {
-        "base" => base, "details" => b.get("details").str(),
+        "base" => base, "details" => b.get("details").str(), "compare" => compare,
         "branch" => git::current_branch(&root), "worktree" => root.to_string_lossy().into_owned(),
         "head" => git::run(&root, &["rev-parse", "HEAD"]).stdout.trim(),
     };
@@ -882,6 +886,35 @@ fn session_activate(app: &App, b: &Json) -> R {
     Ok(jobj! {"ok" => true})
 }
 
+/// {from, to, dots} from the client; Null when absent. Empty `to` = working tree.
+fn parse_compare(c: &Json) -> R {
+    if !c.is_obj() || c.get("from").str().trim().is_empty() {
+        return Ok(Json::Null);
+    }
+    let from = checked_ref(c.get("from").str().trim())?.to_string();
+    let to = c.get("to").str().trim().to_string();
+    if !to.is_empty() {
+        checked_ref(&to)?;
+    }
+    Ok(jobj! {"from" => from, "to" => to, "dots" => if c.get("dots").i64() == 2 { 2 } else { 3 }})
+}
+
+fn git_compare(app: &App, req: &Request) -> R {
+    let root = app.root();
+    let from = if req.q("from").is_empty() { git::default_base(&root, app.settings().get("baseBranch").str()) } else { checked_ref(req.q("from"))?.to_string() };
+    let to = req.q("to");
+    if !to.is_empty() {
+        checked_ref(to)?;
+    }
+    if git::run(&root, &["rev-parse", "--verify", "-q", &from]).code != 0 {
+        return Err(format!("unknown ref '{}'", from));
+    }
+    if !to.is_empty() && git::run(&root, &["rev-parse", "--verify", "-q", to]).code != 0 {
+        return Err(format!("unknown ref '{}'", to));
+    }
+    Ok(git::compare(&root, &from, to, if req.q("dots") == "2" { 2 } else { 3 }))
+}
+
 fn session_update(app: &App, b: &Json) -> R {
     let id = b.get("id").str();
     let mut changes = Json::obj();
@@ -894,6 +927,14 @@ fn session_update(app: &App, b: &Json) -> R {
                 s.set(k, v);
                 changes.set(k, v);
             }
+        }
+        if b.get("compare").is_obj() || b.get("resetCompare").bool() {
+            let c = if b.get("resetCompare").bool() { Json::Null } else { parse_compare(b.get("compare"))? };
+            if !c.is_null() {
+                s.set("base", c.get("from").str());
+            }
+            s.set("compare", c.clone());
+            changes.set("compare", c);
         }
         Ok(())
     })?;
@@ -921,10 +962,25 @@ fn comment_add(app: &App, b: &Json) -> R {
     if b.get("text").str().trim().is_empty() {
         return Err("comment text required".into());
     }
+    // comments made in a compare view are on another ref's version of the file
+    let side_old = b.get("side").str() == "old";
+    let r = b.get("ref").str().trim();
+    if !r.is_empty() {
+        checked_ref(r)?;
+    }
+    let mut snippet = util::head(b.get("snippet").str(), 4000);
+    let line = b.get("line").i64();
+    let snap_ref = if side_old { b.get("oldRef").str().trim() } else { r };
+    if !snap_ref.is_empty() && !file.is_empty() && line > 0 && git::valid_ref(snap_ref) {
+        let o = git::run(&app.root(), &["show", &format!("{}:{}", snap_ref, b.get("oldFile").as_str().filter(|s| side_old && !s.is_empty()).unwrap_or(file))]);
+        if o.code == 0 {
+            snippet = prompt::snippet_from_text(&o.stdout, line, b.get("endLine").i64());
+        }
+    }
     let c = jobj! {
         "id" => util::short_id(), "author" => "user", "file" => file,
-        "line" => b.get("line").i64(), "endLine" => b.get("endLine").i64(), "side" => if b.get("side").str() == "old" { "old" } else { "new" },
-        "text" => b.get("text").str(), "snippet" => util::head(b.get("snippet").str(), 4000),
+        "line" => line, "endLine" => b.get("endLine").i64(), "side" => if side_old { "old" } else { "new" },
+        "ref" => r, "text" => b.get("text").str(), "snippet" => snippet,
         "status" => "open", "created" => util::iso(util::now_ms()),
     };
     let cc = c.clone();
@@ -997,7 +1053,7 @@ fn run_preview(app: &App, b: &Json) -> R {
     Ok(jobj! {
         "round" => p.n, "prompt" => p.prompt, "commandTemplate" => p.command_template,
         "argv0" => p.argv.first().cloned().unwrap_or_default(), "comments" => p.comment_ids.len(),
-        "base" => p.base, "warnings" => p.warnings.iter().map(Json::from).collect::<Vec<_>>(),
+        "base" => p.base, "compare" => p.compare, "warnings" => p.warnings.iter().map(Json::from).collect::<Vec<_>>(),
     })
 }
 

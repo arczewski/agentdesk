@@ -37,6 +37,7 @@ pub struct Prepared {
     pub comment_ids: Vec<String>,
     pub details: String,
     pub base: String,
+    pub compare: Json,
     pub warnings: Vec<String>,
 }
 
@@ -225,11 +226,11 @@ impl App {
         let n = session.get("rounds").items().len() as i64 + 1;
         let response_file = sdir.join(round_file(n, "response.json"));
         let prompt_file = sdir.join(round_file(n, "prompt.md"));
-        let base = if session.get("base").str().is_empty() {
-            git::default_base(&root, settings.get("baseBranch").str())
-        } else {
-            session.get("base").str().to_string()
-        };
+        let default_base = git::default_base(&root, settings.get("baseBranch").str());
+        let (cmp_from, cmp_to, cmp_dots) = prompt::compare_spec(session, &default_base);
+        let base = cmp_from.clone();
+        let compare = git::compare(&root, &cmp_from, &cmp_to, cmp_dots);
+        let compare_text = prompt::compare_text(&compare, &git::current_branch(&root));
         let details = if details.trim().is_empty() { session.get("details").str().to_string() } else { details.to_string() };
         let comments = prompt::select_comments(session, action);
         let comment_ids: Vec<String> = comments.iter().map(|c| c.get("id").str().to_string()).collect();
@@ -241,6 +242,9 @@ impl App {
         vars.insert("RESPONSE_FILE".into(), response_file.to_string_lossy().into_owned());
         vars.insert("PROMPT_FILE".into(), prompt_file.to_string_lossy().into_owned());
         vars.insert("BASE".into(), base.clone());
+        vars.insert("COMPARE".into(), compare_text.clone());
+        vars.insert("COMPARE_FROM".into(), cmp_from.clone());
+        vars.insert("COMPARE_TO".into(), if cmp_to.is_empty() { "working tree".into() } else { cmp_to.clone() });
         vars.insert("CONTEXT".into(), action.to_string());
         vars.insert("DETAILS".into(), details.clone());
         let comments_text = prompt::format_comments(&root, &comments, action);
@@ -265,6 +269,10 @@ impl App {
             .ok_or_else(|| format!("No prompt named '{}' (${}). Add it in the Steering & prompts panel.", action, config::prompt_var(action)))?;
         let mut body = prompt::expand(&template, &vars, &settings);
         // Never silently drop context the template forgot to reference.
+        let explicit_compare = !session.get("compare").get("from").str().is_empty();
+        if !template.contains("COMPARE") && (matches!(action, "review" | "fix") || explicit_compare) && action != "adapt" {
+            body = format!("{}\n\n{}", compare_text.trim_end(), body);
+        }
         if !template.contains("DETAILS") && !details.trim().is_empty() {
             body.push_str(&format!("\n\n## Task\n{}", details));
         }
@@ -303,6 +311,7 @@ impl App {
             comment_ids,
             details,
             base,
+            compare: crate::jobj! {"from" => cmp_from, "to" => cmp_to, "dots" => cmp_dots as i64},
             warnings,
         })
     }
@@ -372,7 +381,7 @@ impl App {
             "termId" => &term.id, "commandTemplate" => &p.command_template,
             "promptFile" => round_file(n, "prompt.md"), "commandFile" => round_file(n, "command.txt"),
             "logFile" => round_file(n, "terminal.log"), "responseFile" => round_file(n, "response.json"),
-            "details" => &p.details, "base" => &p.base,
+            "details" => &p.details, "base" => &p.base, "compare" => p.compare.clone(),
             "steering" => steering.iter().map(Json::from).collect::<Vec<_>>(),
             "commentIds" => p.comment_ids.iter().map(Json::from).collect::<Vec<_>>(),
             "edited" => prompt_override.map(|s| !s.trim().is_empty()).unwrap_or(false),

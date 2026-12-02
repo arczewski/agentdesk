@@ -49,24 +49,34 @@ const ST_BADGE = { A: ['added', 'green'], D: ['deleted', 'red'], R: ['renamed', 
 export class DiffView {
   /**
    * load: async () => unified diff text
-   * commentable: comments can be added (diff vs working tree)
+   * commentable: comments can be added
+   * ref: version shown on the new side ('' = working tree); oldRef: version on the old side
+   * onComment: called after a comment was added (compare view uses it)
+   * modeKey: localStorage key for the unified/side-by-side preference
    */
-  constructor({ title, load, commentable = false, subtitle }) {
+  constructor({ title, load, commentable = false, subtitle, ref = '', oldRef = '', onComment, modeKey = 'diffMode', defaultMode = 'unified', bare = false }) {
     this.load = load;
     this.commentable = commentable;
-    this.mode = lsGet('diffMode', 'unified');
+    this.ref = ref;
+    this.oldRef = oldRef;
+    this.onComment = onComment;
+    this.modeKey = modeKey;
+    this.mode = lsGet(modeKey, defaultMode);
     this.files = [];
     this.collapsed = new Set();
     this.el = h('div', { class: 'editor' });
-    this.modeBtn = h('button', { class: 'btn small', onclick: () => { this.mode = this.mode === 'unified' ? 'split' : 'unified'; lsSet('diffMode', this.mode); this.modeBtn.textContent = this.modeLabel(); this.render(); } }, this.modeLabel());
+    this.modeBtn = h('button', { class: 'btn small', onclick: () => { this.mode = this.mode === 'unified' ? 'split' : 'unified'; lsSet(this.modeKey, this.mode); this.modeBtn.textContent = this.modeLabel(); this.render(); } }, this.modeLabel());
     this.body = h('div', { class: `diff ${commentable ? 'commentable' : ''}` });
-    this.el.append(h('div', { class: 'toolbar' },
+    this.toolbar = h('div', { class: 'toolbar', style: bare ? { display: 'none' } : {} },
       h('span', { class: 'path grow' }, title || ''),
       subtitle ? h('span', { class: 'muted', style: { fontSize: '12px' } }, subtitle) : null,
       commentable ? h('span', { class: 'hint' }, 'click a line number to comment') : null,
       this.modeBtn,
-      h('button', { class: 'btn small', onclick: guard(() => this.refresh()) }, icon('refresh', 14), 'Refresh')), this.body);
+      h('button', { class: 'btn small', onclick: guard(() => this.refresh()) }, icon('refresh', 14), 'Refresh'));
+    this.el.append(this.toolbar, this.body);
   }
+
+  toggleMode() { this.modeBtn.click(); }
 
   modeLabel() { return this.mode === 'unified' ? 'Side by side' : 'Unified'; }
 
@@ -89,7 +99,7 @@ export class DiffView {
   renderFile(f) {
     const path = f.newPath || f.oldPath;
     const [lbl, color] = ST_BADGE[f.status] || ['changed', ''];
-    const comments = this.commentable ? commentsFor(path) : [];
+    const comments = this.commentable ? commentsFor(path, this.ref) : [];
     const used = new Set();
     let adds = 0, dels = 0;
     for (const hk of f.hunks) for (const l of hk.lines) { if (l.t === '+') adds++; else if (l.t === '-') dels++; }
@@ -116,7 +126,7 @@ export class DiffView {
     const lnCell = (num, side, text, extraCls = '') => {
       const can = this.commentable && num && !(side === 'new' && f.status === 'D');
       return h('td', { class: `ln ${can ? 'can' : ''} ${extraCls}`, title: can ? 'Comment on this line' : null,
-        onclick: can ? () => addCommentFlow({ file: path, line: num, side, snippet: text }) : null }, num ? String(num) : '');
+        onclick: can ? () => addCommentFlow({ file: path, line: num, side, snippet: text, ref: this.ref, oldRef: this.oldRef, oldFile: f.oldPath, onAdded: this.onComment }) : null }, num ? String(num) : '');
     };
 
     const table = h('table', null, this.mode === 'unified'

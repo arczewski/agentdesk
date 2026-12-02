@@ -290,19 +290,31 @@ export async function rebaseDialog({ onto = '', interactive = false } = {}) {
   });
 }
 
-export async function compareDialog(a = '', b = '') {
+/** Choose what to compare. `forSession`: primary action sets the active session's comparison. */
+export async function compareDialog(a = '', b = undefined, { dots = 3, forSession = false } = {}) {
   const { names } = await refNames();
-  const [aIn, dla] = refInput(names, a || (await api('/api/git/defaultbase')).base);
-  const [bIn, dlb] = refInput(names, b || S.state.branch);
-  const three = h('input', { type: 'checkbox', checked: true });
+  const [aIn, dla] = refInput(names, a || (await api('/api/git/defaultbase')).base, 'branch, tag or commit');
+  const [bIn, dlb] = refInput(names, b === undefined ? S.state.branch : b, 'empty = working tree (incl. uncommitted)');
+  const three = h('input', { type: 'checkbox', checked: dots !== 2 });
+  const spec = () => ({ from: aIn.value.trim(), to: bIn.value.trim(), dots: three.checked ? 3 : 2 });
   modal({
-    title: 'Compare',
-    body: [h('label', { class: 'field' }, h('span', null, 'Base (A)'), aIn, dla), h('label', { class: 'field' }, h('span', null, 'Compare (B)'), bIn, dlb),
-      h('label', { class: 'chk' }, three, 'Only changes on B since it diverged from A (A...B)')],
-    buttons: [{ label: 'Cancel' }, { label: 'Compare', primary: true, onClick: () => {
-      const range = `${aIn.value.trim()}${three.checked ? '...' : '..'}${bIn.value.trim()}`;
-      app.openDiff({ mode: 'range', base: range, path: '', title: `Compare ${range}` });
-    } }],
+    title: forSession ? 'What should this session review?' : 'Compare',
+    body: [h('label', { class: 'field' }, h('span', null, 'Compare (B) — the version being reviewed'), bIn, dlb),
+      h('label', { class: 'field' }, h('span', null, 'Against (A) — the base'), aIn, dla),
+      h('label', { class: 'chk' }, three, 'Only changes on B since it diverged from A (A...B); unchecked = full difference (A..B)'),
+      h('div', { class: 'hint' }, 'Leave B empty to compare A with your working tree (committed + uncommitted + untracked changes). Comments you add in the compare view refer to B\'s line numbers; Review sends the agent exactly this comparison.')],
+    buttons: [{ label: 'Cancel' },
+      { label: forSession ? 'Open compare view' : 'Review this comparison', onClick: async () => {
+        if (!spec().from) { toast('Choose the base (A)', 'warn'); return false; }
+        if (forSession) app.openCompare(spec()); else await app.reviewCompare(spec());
+      } },
+      { label: forSession ? 'Use for this session' : 'Compare', primary: true, onClick: async () => {
+        if (!spec().from) { toast('Choose the base (A)', 'warn'); return false; }
+        if (forSession) {
+          await api('/api/session/update', { id: S.session.id, compare: spec() });
+          toast('Review session comparison updated', 'ok');
+        } else app.openCompare(spec());
+      } }],
   });
 }
 
@@ -409,7 +421,10 @@ export class BranchesView {
       !br.current ? { label: `Merge into ${cur}…`, action: () => mergeDialog(br.name) } : null,
       !br.current ? { label: `Rebase ${cur} onto this…`, action: () => rebaseDialog({ onto: br.name }) } : null,
       { label: 'Interactive rebase onto this…', action: () => rebaseDialog({ onto: br.name, interactive: true }) },
-      !br.current ? { label: `Compare with ${cur}`, action: () => app.openDiff({ mode: 'range', base: `${br.name}...${cur}`, path: '', title: `${br.name}...${cur}` }) } : null,
+      !br.current ? { label: `Compare ${cur} against this`, action: () => app.openCompare({ from: br.name, to: cur, dots: 3 }) } : null,
+      !br.current ? { label: `Compare this against ${cur}`, action: () => app.openCompare({ from: cur, to: br.name, dots: 3 }) } : null,
+      { label: 'Compare with…', action: () => compareDialog(cur, br.name) },
+      { label: 'Review this branch (compare)…', action: () => compareDialog(br.current ? '' : cur, br.name) },
       { label: 'New branch from here…', action: () => newBranchDialog(br.name) },
       { label: 'New worktree…', action: () => addWorktreeDialog() },
       '-',
@@ -447,7 +462,8 @@ export class BranchesView {
         onclick: () => { this.graph.querySelectorAll('.sel').forEach(x => x.classList.remove('sel')); el.classList.add('sel'); app.openCommit(r.hash, r.subject); },
         oncontextmenu: (e) => { e.preventDefault(); ctxMenu(e.clientX, e.clientY, [
           { label: 'Show commit', action: () => app.openCommit(r.hash, r.subject) },
-          { label: 'Compare with working tree', action: () => app.openDiff({ mode: 'base', base: r.hash, path: '', title: `${r.short} ↔ working tree` }) },
+          { label: 'Compare with working tree', action: () => app.openCompare({ from: r.hash, to: '', dots: 3 }) },
+          { label: 'Compare with parent', action: () => app.openCompare({ from: `${r.hash}~1`, to: r.hash, dots: 2 }) },
           { label: 'New branch here…', action: () => newBranchDialog(r.hash) },
           { label: 'Interactive rebase from here…', action: () => rebaseDialog({ onto: r.hash, interactive: true }) },
           { label: 'Checkout (detached)', action: async () => { if (await confirmDlg('Checkout', `Check out ${r.short} in detached HEAD state?`)) { await api('/api/git/checkout', { ref: r.hash }); app.refreshGit(); this.refresh(); } } },
