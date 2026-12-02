@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!--
+    agentdesk — review-first workbench for agent-driven development.
+    Intentionally NO PackageReference: everything uses the .NET base class
+    library and the ASP.NET Core shared framework (Kestrel) that ship with .NET.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>agentdesk</AssemblyName>
+    <RootNamespace>AgentDesk</RootNamespace>
+    <Version>0.2.0</Version>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);CA1416;CS8600;CS8601;CS8602;CS8603;CS8604;CS8619</NoWarn>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- single-file publish: dotnet publish -c Release -r <rid> -p:PublishSingleFile=true -->
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- the browser UI is compiled into the binary -->
+    <EmbeddedResource Include="web/**/*" LogicalName="web/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Content Remove="web/**/*" />
+    <None Remove="web/**/*" />
+  </ItemGroup>
+
+</Project>

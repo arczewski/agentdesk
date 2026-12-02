@@ -9,33 +9,43 @@ history so the steering rules can be improved over time.
 
 | Requirement | Choice |
 |---|---|
-| Minimal supply chain | **Rust standard library only — zero crates** (`[dependencies]` is empty). UI is vanilla HTML/CSS/JS with **no npm packages, no CDN**. Everything is embedded in one binary. |
-| Cross-platform GUI | The binary serves the UI on `127.0.0.1` and opens your browser. Native GUI crates (egui, iced, Tauri) each pull in 150–400 transitive crates. |
-| Embedded agent terminal | Hand-written PTY layer: `posix_openpt` on macOS/Linux, **ConPTY** on Windows 10 1809+, plus a from-scratch xterm-compatible terminal emulator in `web/js/term.js` (no xterm.js). |
-| Auditability | ~5k lines of Rust + ~4k lines of JS/CSS, all in this repo. Icons are hand-drawn inline SVG (`web/js/icons.js`). |
-
-Release binary: ~1.1 MB.
+| Minimal supply chain | **C# / .NET 10 with zero NuGet packages** — only the base class library and the ASP.NET Core shared framework (Kestrel) that ship with .NET. UI is vanilla HTML/CSS/JS with **no npm packages, no CDN**, embedded in the binary. |
+| Cross-platform GUI | The app serves the UI on `127.0.0.1` and opens your browser. Native GUI toolkits would add large dependency trees. |
+| Embedded agent terminal | Real pseudo-terminals via P/Invoke: `posix_openpt` + a self-relaunched helper (`--pty-child`) that does `setsid`/controlling tty/`exec` on macOS/Linux (forking inside the .NET runtime is unsafe), **ConPTY** on Windows 10 1809+. A from-scratch xterm-compatible emulator renders it (`web/js/term.js`, no xterm.js). |
+| Auditability | ~3.9k lines of C# + ~5k lines of JS/CSS, all in this repo. Icons are hand-drawn inline SVG (`web/js/icons.js`). |
 
 ## Build & run
 
-Requires only a Rust toolchain (`rustup`). Build on each target OS:
+Requires the .NET 10 SDK. No packages are downloaded: the build succeeds with an
+empty package source (`dotnet publish --source <empty dir>`).
 
 ```bash
-cargo build --release
+dotnet build -c Release
 ```
 
 ```bash
-./target/release/agentdesk /path/to/project
+./bin/Release/net10.0/agentdesk /path/to/project
+```
+
+Distributable builds:
+
+```bash
+# framework-dependent (needs the .NET 10 runtime on the target), any OS
+dotnet publish -c Release -o out
+```
+
+```bash
+# self-contained single file per OS (no runtime needed on the target);
+# this downloads Microsoft's runtime packs for the target RID from your NuGet feed
+dotnet publish -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -o out/win-x64
 ```
 
 Options: `--port N` (default: random free port), `--no-open` (just print the URL),
 `--bind ADDR` (default `127.0.0.1`; use `0.0.0.0` only inside a container),
-`--allow-host HOST:PORT` (extra accepted `Host` header, e.g. a remapped Docker port).
-Environment equivalents: `AGENTDESK_BIND`, `AGENTDESK_PORT`, `AGENTDESK_ALLOW_HOSTS`,
-`AGENTDESK_TOKEN` (fixed token, 32+ alphanumeric chars). On Windows the binary is
-`target\release\agentdesk.exe`.
-
-To install it on your PATH (`~/.cargo/bin`): `cargo install --path .`
+`--allow-host HOST:PORT` (extra accepted `Host` header, e.g. a remapped Docker port),
+`--self-test` (run the built-in tests). Environment equivalents: `AGENTDESK_BIND`,
+`AGENTDESK_PORT`, `AGENTDESK_ALLOW_HOSTS`, `AGENTDESK_TOKEN` (fixed token, 32+
+alphanumeric chars).
 
 ### Docker
 
@@ -46,10 +56,10 @@ docker run --rm -it -p 127.0.0.1:47811:47811 \
 ```
 
 Open the URL from the container log. The image contains agentdesk, git, ssh
-and bash; agent CLIs are not included — extend the image (`FROM agentdesk`)
-with your approved installers. Pin both base images by digest for audited
-builds (see the comments in the `Dockerfile`). The build runs `cargo --offline`:
-no crates are fetched.
+and bash on Microsoft's ASP.NET runtime image; agent CLIs are not included —
+extend the image (`FROM agentdesk`) with your approved installers. Pin both base
+images by digest for audited builds (see the comments in the `Dockerfile`). The
+image build also runs `--self-test`.
 
 The console prints a URL containing a one-time access token. Opening it sets an
 `HttpOnly`/`SameSite=Strict` cookie; every other request needs that cookie. For an
@@ -226,26 +236,27 @@ If no file is written, the cleaned terminal output is used as the response.
 
 ## Limitations / notes
 
+- Tested end-to-end on macOS (Apple Silicon). Linux uses the same Unix PTY code
+  with Linux constants and should be verified with `--self-test` on a Linux box;
+  the Windows ConPTY path compiles but has not been run yet.
 - The Dockerfile has not been built yet in this environment (no Docker here).
-- Tested end-to-end on macOS. The Windows build type-checks (`cargo check --target
-  x86_64-pc-windows-msvc`) but has not been run yet; Linux uses the same Unix PTY
-  code path with Linux constants and should be verified on a Linux box.
 - Windows limits a command line to 32 767 characters; for long prompts use
   `$PROMPT_FILE` (the preview warns when the limit is near).
-- The editor is intentionally simple (no syntax highlighting). The terminal
-  emulator covers the xterm subset used by common TUIs (vim, pi, claude-style
-  inline UIs, alternate screen, 256/true colour, bracketed paste, SGR mouse wheel).
+- The terminal emulator covers the xterm subset used by common TUIs (vim, pi,
+  claude-style inline UIs, alternate screen, 256/true colour, bracketed paste,
+  SGR mouse wheel).
 
 ## Development
 
 ```bash
-cargo test     # JSON, quoting (incl. real-shell injection test), PTY, config merge
-cargo clippy
-cargo check --target x86_64-pc-windows-msvc
+dotnet build -c Release
+./bin/Release/net10.0/agentdesk --self-test   # quoting (incl. real-shell injection test), settings merge, prompts, PTY
 ```
 
-Source map: `src/` — `http.rs` (server), `json.rs`, `pty.rs` (Unix + ConPTY),
-`term.rs` (terminal sessions + event hub), `git.rs`, `config.rs`, `store.rs`
-(sessions), `prompt.rs` (prompt building), `app.rs` (orchestration), `api.rs`
-(routes). `web/` — the UI (`js/term.js` emulator, `editor.js`, `diff.js`,
-`git.js`, `review.js`, `settings.js`, `explorer.js`, `app.js`).
+Source map: `src/` — `Program.cs` (CLI, Kestrel host, helper modes), `Api.cs`
+(routes + auth), `App.cs` (orchestration), `Pty.cs` (Unix PTY + ConPTY),
+`Terms.cs` (terminal sessions + event hub), `Git.cs`, `Config.cs`, `Store.cs`
+(sessions), `Prompt.cs` (prompt building), `Util.cs` (quoting, expansion),
+`Json.cs`, `Assets.cs`, `SelfTest.cs`. `web/` — the UI (`js/term.js` emulator,
+`editor.js`, `diff.js`, `compare.js`, `git.js`, `review.js`, `settings.js`,
+`steering.js`, `explorer.js`, `app.js`).

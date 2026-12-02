@@ -1,4 +1,6 @@
-target
+bin
+obj
+out
 .git
 .agentdesk
 *.log
