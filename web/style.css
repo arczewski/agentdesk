@@ -507,6 +507,8 @@ table.kv td:first-child { color: var(--fg3); white-space: nowrap; }
 .rv-group-head { display: flex; align-items: center; gap: 6px; padding: 4px 10px; margin: 0 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--fg3, var(--fg2)); cursor: pointer; border-radius: 5px; }
 .rv-group-head:hover { background: var(--bg3); }
 .rv-group-head .iconbtn { width: 20px; height: 20px; }
+.rv-group:first-child, .pad + .rv-group, .warn + .rv-group { border-top: 0; margin-top: 0; }
+.rv-empty { padding: 3px 14px 6px 30px; font-size: 12px; }
 .btn.rv-btn.yes { color: var(--green); border-color: var(--green); }
 .btn.rv-btn.stale { color: var(--yellow); }
 .section-title .grow { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

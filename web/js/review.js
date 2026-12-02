@@ -204,23 +204,34 @@ export function reviewedToggle(f, after) {
   }, icon('check', 12));
 }
 
-/** Split into [to review, reviewed], keeping order. */
-export function splitReviewed(files) {
-  const todo = [], done = [];
-  for (const f of files) (reviewedState(f) === 'yes' ? done : todo).push(f);
-  return [todo, done];
+/** Split into [with open comments, to review, reviewed], keeping order. A file with open comments stays in the first group even when reviewed. */
+export function groupFiles(files, openCounts) {
+  const commented = [], todo = [], done = [];
+  for (const f of files) (openCounts.get(f.path) ? commented : reviewedState(f) === 'yes' ? done : todo).push(f);
+  return [commented, todo, done];
 }
 
-/** "Reviewed (n)" sub-group header; collapsed state remembered per list. */
-export function reviewedGroup(key, files, renderRow, onToggle) {
-  if (!files.length) return null;
+/** Foldable file group ("With comments", "Changed files", "Reviewed"); folded state remembered per key. */
+export function fileGroup({ key, title, files, row, onToggle, actions = null, empty = '' }) {
   const open = lsGet(key, true);
   const wrap = h('div', { class: 'rv-group' });
-  wrap.append(h('div', { class: 'rv-group-head', onclick: () => { lsSet(key, !open); onToggle(); } },
-    icon(open ? 'chevronDown' : 'chevronRight', 12), h('span', { class: 'grow' }, `Reviewed (${files.length})`),
-    h('button', { class: 'iconbtn', title: 'Mark all as not reviewed', onclick: guard(async (e) => { e.stopPropagation(); if (await setReviewed(files, false)) onToggle(); }) }, icon('undo', 12))));
-  if (open) for (const f of files) wrap.append(renderRow(f));
+  wrap.append(h('div', { class: 'rv-group-head', title: open ? 'Fold' : 'Unfold', onclick: () => { lsSet(key, !open); onToggle(); } },
+    icon(open ? 'chevronDown' : 'chevronRight', 12), h('span', { class: 'grow' }, `${title} (${files.length})`), files.length ? actions : null));
+  if (open) {
+    if (files.length) for (const f of files) wrap.append(row(f));
+    else if (empty) wrap.append(h('div', { class: 'rv-empty muted' }, empty));
+  }
   return wrap;
+}
+
+/** The three groups in display order. */
+export function fileGroups(prefix, [commented, todo, done], row, onToggle) {
+  return [
+    fileGroup({ key: `${prefix}.comments`, title: 'With comments', files: commented, row, onToggle, empty: 'No files with open comments.' }),
+    fileGroup({ key: `${prefix}.changed`, title: 'Changed files', files: todo, row, onToggle, empty: commented.length + done.length ? 'Nothing left to review.' : 'No changes.' }),
+    fileGroup({ key: `${prefix}.reviewed`, title: 'Reviewed', files: done, row, onToggle, empty: 'No files marked reviewed yet.',
+      actions: h('button', { class: 'iconbtn', title: 'Mark all as not reviewed', onclick: guard(async (e) => { e.stopPropagation(); if (await setReviewed(done, false)) onToggle(); }) }, icon('undo', 12)) }),
+  ];
 }
 
 export async function addCommentFlow({ file, line, endLine = 0, side = 'new', snippet = '', ref = '', oldRef = '', oldFile = '', onAdded }) {
@@ -449,11 +460,10 @@ export class ReviewPanel {
           f.add >= 0 ? h('span', { class: 'cmp-counts' }, h('span', { class: 'add' }, `+${f.add}`), h('span', { class: 'del' }, `−${f.del}`)) : null,
           !spec.to ? h('span', { class: 'acts' }, h('button', { class: 'iconbtn', title: 'Open file', onclick: (e) => { e.stopPropagation(); app.openFile(f.path); } }, icon('external'))) : null);
       };
-      const [todo, done] = splitReviewed(files);
-      for (const f of todo) list.append(row(f));
-      if (files.length && !todo.length) list.append(h('div', { class: 'pad muted', style: { paddingTop: '4px', paddingBottom: '4px' } }, 'All files reviewed.'));
-      list.append(reviewedGroup('reviewedOpen.panel', done, row, redraw));
+      const groups = groupFiles(files, openCounts);
+      const done = groups[2];
       if (!files.length && !this.changes.error) list.append(h('div', { class: 'pad muted' }, 'No changes in this comparison.'));
+      else list.append(...fileGroups('fileGroup.panel', groups, row, redraw));
       body.append(section(`Changes (${done.length ? `${done.length}/${files.length} reviewed` : files.length})`, list, { key: 'changes' }));
     }
 

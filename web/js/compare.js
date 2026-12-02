@@ -5,7 +5,7 @@
 import { icon } from './icons.js';
 import { h, api, S, app, toast, guard, clear, qs, basename, dirname, lsGet, lsSet } from './util.js';
 import { DiffView } from './diff.js';
-import { compareLabel, openCommentCounts, commentBadge, reviewedState, reviewedToggle, setReviewed, splitReviewed, reviewedGroup } from './review.js';
+import { compareLabel, openCommentCounts, commentBadge, reviewedState, reviewedToggle, setReviewed, groupFiles, fileGroups } from './review.js';
 
 const ST = { M: ['M', 'st-M', 'modified'], A: ['A', 'st-A', 'added'], '?': ['U', 'st-A', 'untracked'], D: ['D', 'st-D', 'deleted'], R: ['R', 'st-R', 'renamed'], C: ['C', 'st-R', 'copied'], T: ['T', 'st-M', 'type changed'] };
 
@@ -92,12 +92,8 @@ export class CompareView {
     const openCounts = openCommentCounts(this.commentRef());
     const maxChange = Math.max(1, ...d.files.map(f => Math.max(0, f.add) + Math.max(0, f.del)));
     clear(this.list);
-    const [todo, done] = splitReviewed(d.files);
-    this.list.append(h('div', { class: 'section-title', style: { cursor: 'default' } }, h('span', { class: 'grow' }, `Changed files (${d.files.length})`),
-      done.length ? h('span', { class: 'muted', style: { textTransform: 'none', letterSpacing: 0 } }, `${done.length} reviewed`) : null));
     if (d.error) this.list.append(h('div', { class: 'pad warn' }, d.error));
     if (!d.files.length) this.list.append(h('div', { class: 'pad muted' }, 'No differences.'));
-    else if (!todo.length) this.list.append(h('div', { class: 'pad muted' }, 'All files reviewed.'));
     const row = (f) => {
       const [letter, cls, label] = ST[f.status] || [f.status, '', f.status];
       const st = reviewedState(f);
@@ -115,8 +111,7 @@ export class CompareView {
           : h('span', { class: 'cmp-counts' }, h('span', { class: 'add' }, `+${f.add}`), h('span', { class: 'del' }, `−${f.del}`),
             h('span', { class: 'cmp-bar-g' }, h('i', { class: 'a', style: { width: addW + 'px' } }), h('i', { class: 'd', style: { width: (w - addW) + 'px' } }))));
     };
-    for (const f of todo) this.list.append(row(f));
-    this.list.append(reviewedGroup('reviewedOpen.compare', done, row, () => this.renderList()));
+    if (d.files.length) this.list.append(...fileGroups('fileGroup.compare', groupFiles(d.files, openCounts), row, () => this.renderList()));
     if (d.to && d.commits.length) {
       this.list.append(h('div', { class: 'section-title', style: { cursor: 'default', marginTop: '8px' } }, h('span', { class: 'grow' }, `Commits (${d.commits.length})`)),
         d.commits.slice().reverse().map(c => h('div', { class: 'list-row', title: `${c.hash}\n${c.author} · ${c.date}`, onclick: () => app.openCommit(c.hash, c.subject) },
@@ -124,8 +119,8 @@ export class CompareView {
     }
   }
 
-  /** Files in the order the list shows them: to review first, then reviewed. */
-  ordered() { return this.data ? splitReviewed(this.data.files).flat() : []; }
+  /** Files in the order the list shows them: with comments, to review, reviewed. */
+  ordered() { return this.data ? groupFiles(this.data.files, openCommentCounts(this.commentRef())).flat() : []; }
 
   afterReviewed() { this.renderList(); this.showFile(); }
 

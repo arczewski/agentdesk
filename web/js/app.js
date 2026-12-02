@@ -488,8 +488,7 @@ function renderTopbar() {
     h('button', { class: 'btn review', title: 'Run the review agent with your comments', onclick: guard(() => runAction('review')) }, svgIcon('play', 14), 'Review'),
     h('button', { class: 'btn fix', title: 'Ask the agent to fix open comments / accepted findings', onclick: guard(() => runAction('fix')) }, svgIcon('pencil', 14), 'Fix'),
     h('button', { class: 'btn impl', title: 'Start an implementation session', onclick: guard(() => runAction('implement')) }, svgIcon('zap', 14), 'Implement'),
-    h('button', { class: 'btn adapt', title: 'Suggest steering improvements from the last sessions', onclick: guard(() => runAction('adapt')) }, svgIcon('sparkles', 14), 'Adapt'),
-    h('button', { class: 'iconbtn', title: 'Settings', onclick: () => app.openSettings() }, svgIcon('settings', 18)));
+    h('button', { class: 'btn adapt', title: 'Suggest steering improvements from the last sessions', onclick: guard(() => runAction('adapt')) }, svgIcon('sparkles', 14), 'Adapt'));
 }
 
 app.updateStatusbar = () => {
