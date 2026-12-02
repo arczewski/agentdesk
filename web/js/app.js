@@ -427,12 +427,14 @@ app.showView = (k, toggle = false) => {
   if (toggle && k === currentView && !side.classList.contains('hidden')) {
     side.classList.add('hidden');
     document.getElementById('sash-side').style.display = 'none';
+    lsSet('sideHidden', true);
     updateActivity();
     setTimeout(() => app.terms.refit(), 50);
     return;
   }
   side.classList.remove('hidden');
   document.getElementById('sash-side').style.display = '';
+  lsSet('sideHidden', false);
   currentView = k;
   lsSet('view', k);
   clear(side).append(views[k].el);
@@ -724,7 +726,16 @@ async function main() {
   welcome();
   shortcuts();
   app.toggleBottom(lsGet('bottomVisible', true));
+  const sideWasHidden = lsGet('sideHidden', false);
   app.showView(views[currentView] ? currentView : 'explorer');
+  if (sideWasHidden) app.showView(currentView, true);
+  // every side panel header gets a "fold sidebar" button (same as Mod+B / clicking the active rail icon)
+  const addFold = () => document.querySelectorAll('#sidebar .side-head').forEach(hd => {
+    if (hd.querySelector(':scope > .fold-btn')) return;
+    hd.append(h('button', { class: 'iconbtn fold-btn', title: `Fold sidebar (${pretty(S.settings?.merged?.shortcuts?.toggleSidebar || 'Mod+B')}; click the rail icon to bring it back)`, onclick: () => app.showView(currentView, true) }, svgIcon('sidebarFold', 16)));
+  });
+  new MutationObserver(addFold).observe(document.getElementById('sidebar'), { childList: true, subtree: true });
+  addFold();
   app.updateStatusbar();
   connectEvents();
   await app.terms.load();

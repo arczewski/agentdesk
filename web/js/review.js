@@ -123,11 +123,65 @@ export async function newSessionDialog(kind = 'review') {
   });
 }
 
-export async function ensureSession(kind = 'review') {
+export async function ensureSession(kind = 'review', why = 'Comments belong to a review session.') {
   if (S.session && S.session.status !== 'closed') return S.session;
-  const ok = await confirmDlg('No active session', 'Comments belong to a review session. Start a new review session now?', { okLabel: 'Start review session' });
+  const ok = await confirmDlg('No active session', `${why} Start a new review session now?`, { okLabel: 'Start review session' });
   if (!ok) return null;
   return newSessionDialog(kind);
+}
+
+// ------------------------------------------------------------------ reviewed files
+
+/** 'yes' = marked reviewed and unchanged since, 'stale' = marked but the file changed since, '' = not marked. */
+export function reviewedState(f) {
+  const m = S.session && S.session.reviewed;
+  if (!m || m[f.path] === undefined) return '';
+  return m[f.path] === (f.fp || '') ? 'yes' : 'stale';
+}
+
+/** Mark (or unmark) compare/changes entries `{path, fp}` as reviewed in the active session. */
+export async function setReviewed(files, on) {
+  const s = await ensureSession('review', 'Reviewed marks are kept in a review session.');
+  if (!s) return false;
+  await api('/api/session/update', on
+    ? { id: s.id, reviewed: files.map(f => ({ path: f.path, fp: f.fp || '' })) }
+    : { id: s.id, unreviewed: files.map(f => f.path) });
+  // optimistic local update; the server event reloads the session shortly after
+  if (S.session && S.session.id === s.id) {
+    const m = { ...(S.session.reviewed || {}) };
+    for (const f of files) { if (on) m[f.path] = f.fp || ''; else delete m[f.path]; }
+    S.session.reviewed = m;
+  }
+  return true;
+}
+
+/** Round check button used in file lists: toggles the reviewed mark. */
+export function reviewedToggle(f, after) {
+  const st = reviewedState(f);
+  return h('button', {
+    class: `rv-toggle ${st}`,
+    title: st === 'yes' ? 'Reviewed. Click to mark as not reviewed' : st === 'stale' ? 'Changed since you marked it reviewed. Click to mark reviewed again' : 'Mark as reviewed',
+    onclick: guard(async (e) => { e.stopPropagation(); if (await setReviewed([f], st !== 'yes')) after && after(); }),
+  }, icon('check', 12));
+}
+
+/** Split into [to review, reviewed], keeping order. */
+export function splitReviewed(files) {
+  const todo = [], done = [];
+  for (const f of files) (reviewedState(f) === 'yes' ? done : todo).push(f);
+  return [todo, done];
+}
+
+/** "Reviewed (n)" sub-group header; collapsed state remembered per list. */
+export function reviewedGroup(key, files, renderRow, onToggle) {
+  if (!files.length) return null;
+  const open = lsGet(key, true);
+  const wrap = h('div', { class: 'rv-group' });
+  wrap.append(h('div', { class: 'rv-group-head', onclick: () => { lsSet(key, !open); onToggle(); } },
+    icon(open ? 'chevronDown' : 'chevronRight', 12), h('span', { class: 'grow' }, `Reviewed (${files.length})`),
+    h('button', { class: 'iconbtn', title: 'Mark all as not reviewed', onclick: guard(async (e) => { e.stopPropagation(); if (await setReviewed(files, false)) onToggle(); }) }, icon('undo', 12))));
+  if (open) for (const f of files) wrap.append(renderRow(f));
+  return wrap;
 }
 
 export async function addCommentFlow({ file, line, endLine = 0, side = 'new', snippet = '', ref = '', oldRef = '', oldFile = '', onAdded }) {
@@ -272,7 +326,7 @@ export class ReviewPanel {
     const pending = comments.filter(c => c.author === 'agent' && c.status === 'pending');
     const running = (s.rounds || []).some(r => r.status === 'running' && r.termAlive);
     const kindBadge = { review: 'blue', implement: 'green', adapt: 'purple' }[s.kind] || '';
-    body.append(h('div', { class: 'pad col' },
+    body.append(section(`Session · ${s.title}`, h('div', { class: 'pad col', style: { paddingTop: '2px' } },
       h('div', { class: 'row' }, h('span', { class: `badge ${kindBadge}` }, s.kind), s.status === 'closed' ? h('span', { class: 'badge' }, 'closed') : null,
         running ? h('span', { class: 'badge yellow' }, 'agent running') : null),
       h('div', { style: { fontWeight: 600, cursor: 'pointer' }, title: 'Rename', onclick: guard(async () => {
@@ -296,7 +350,7 @@ export class ReviewPanel {
         h('button', { class: 'btn small', onclick: () => app.openSession(s.id) }, 'History & details'),
         s.status !== 'closed'
           ? h('button', { class: 'btn small', onclick: guard(async () => { await api('/api/session/update', { id: s.id, status: 'closed' }); await setActive(''); }) }, 'Close session')
-          : h('button', { class: 'btn small', onclick: guard(() => api('/api/session/update', { id: s.id, status: 'active' })) }, 'Reopen'))));
+          : h('button', { class: 'btn small', onclick: guard(() => api('/api/session/update', { id: s.id, status: 'active' })) }, 'Reopen'))), { key: 'session' }));
 
     // rounds
     if ((s.rounds || []).length) {
@@ -329,16 +383,24 @@ export class ReviewPanel {
           s.compare && s.compare.from ? h('button', { class: 'btn small ghost', title: 'Back to base vs working tree', onclick: guard(() => api('/api/session/update', { id: s.id, resetCompare: true })) }, 'Reset') : null)));
       if (this.changes.error) list.append(h('div', { class: 'pad warn' }, this.changes.error));
       const ref = spec.to || '';
-      for (const f of files) {
+      const redraw = () => this.render(false);
+      const row = (f) => {
         const n = comments.filter(c => c.file === f.path && (c.ref || '') === ref).length;
-        list.append(h('div', { class: 'list-row', title: f.path, onclick: () => app.openCompare(spec, f.path) },
+        const st = reviewedState(f);
+        return h('div', { class: `list-row ${st === 'yes' ? 'rv-done' : ''}`, title: f.path, onclick: () => app.openCompare(spec, f.path) },
+          reviewedToggle(f, redraw),
           h('span', { class: `stc st-${f.status === '?' ? 'A' : f.status}` }, f.status === '?' ? 'U' : f.status),
           h('span', { class: 'path grow' }, f.path), n ? h('span', { class: 'badge blue' }, String(n)) : null,
+          st === 'stale' ? h('span', { class: 'badge yellow', title: 'Changed since you marked it reviewed' }, 'changed') : null,
           f.add >= 0 ? h('span', { class: 'cmp-counts' }, h('span', { class: 'add' }, `+${f.add}`), h('span', { class: 'del' }, `−${f.del}`)) : null,
-          !spec.to ? h('span', { class: 'acts' }, h('button', { class: 'iconbtn', title: 'Open file', onclick: (e) => { e.stopPropagation(); app.openFile(f.path); } }, icon('external'))) : null));
-      }
+          !spec.to ? h('span', { class: 'acts' }, h('button', { class: 'iconbtn', title: 'Open file', onclick: (e) => { e.stopPropagation(); app.openFile(f.path); } }, icon('external'))) : null);
+      };
+      const [todo, done] = splitReviewed(files);
+      for (const f of todo) list.append(row(f));
+      if (files.length && !todo.length) list.append(h('div', { class: 'pad muted', style: { paddingTop: '4px', paddingBottom: '4px' } }, 'All files reviewed.'));
+      list.append(reviewedGroup('reviewedOpen.panel', done, row, redraw));
       if (!files.length && !this.changes.error) list.append(h('div', { class: 'pad muted' }, 'No changes in this comparison.'));
-      body.append(section(`Changes (${files.length})`, list, { key: 'changes' }));
+      body.append(section(`Changes (${done.length ? `${done.length}/${files.length} reviewed` : files.length})`, list, { key: 'changes' }));
     }
 
     // comments

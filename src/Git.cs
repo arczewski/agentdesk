@@ -300,6 +300,37 @@ public static class Git
         return m;
     }
 
+    /// Content fingerprint (blob hash) of each path on the right-hand side of a comparison: the
+    /// working tree when `to` is empty, else the `to` ref. "deleted" when the file is gone there.
+    /// A file marked as reviewed goes back to unreviewed when its fingerprint changes.
+    public static Dictionary<string, string> Fingerprints(string root, string to, List<string> paths)
+    {
+        var m = new Dictionary<string, string>();
+        foreach (var p in paths) m[p] = "deleted";
+        if (to.Length == 0)
+        {
+            var existing = paths.Where(p => !p.Contains('\n') && File.Exists(Path.Combine(root, p))).ToList();
+            if (existing.Count == 0) return m;
+            var lines = Run(root, ["hash-object", "--stdin-paths"], null, string.Join('\n', existing) + "\n").Stdout.Split('\n');
+            for (int i = 0; i < existing.Count && i < lines.Length; i++) m[existing[i]] = lines[i].Trim();
+            return m;
+        }
+        foreach (var chunk in paths.Chunk(400))
+        {
+            var args = new List<string> { "ls-tree", "-r", "-z", "--full-tree", to, "--" };
+            args.AddRange(chunk);
+            foreach (var e in Z(Run(root, args).Stdout))
+            {
+                // "<mode> <type> <hash>\t<path>"
+                int tab = e.IndexOf('\t');
+                if (tab < 0) continue;
+                var meta = e[..tab].Split(' ');
+                if (meta.Length >= 3) m[e[(tab + 1)..]] = meta[2];
+            }
+        }
+        return m;
+    }
+
     /// Everything the compare view needs. `to` empty = working tree (incl. uncommitted + untracked).
     /// dots = 3 compares against the merge base (what GitLab/GitHub merge requests show), also for the
     /// working tree; dots = 2 compares against the tip of `from` as it is now.
@@ -349,6 +380,8 @@ public static class Git
             f["del"] = c.Item2;
             files.Add(f);
         }
+        var fps = Fingerprints(root, to, files.Select(f => f.S("path")).ToList());
+        foreach (var f in files.OfType<JsonObject>()) f["fp"] = fps.GetValueOrDefault(f.S("path"), "");
         var logRange = dots == 2 && to.Length > 0 ? $"{from}..{toRef}" : $"{(mb.Length == 0 ? from : mb)}..{toRef}";
         return new JsonObject
         {

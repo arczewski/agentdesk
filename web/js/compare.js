@@ -5,7 +5,7 @@
 import { icon } from './icons.js';
 import { h, api, S, app, toast, guard, clear, qs, basename, dirname, lsGet, lsSet } from './util.js';
 import { DiffView } from './diff.js';
-import { compareLabel } from './review.js';
+import { compareLabel, reviewedState, reviewedToggle, setReviewed, splitReviewed, reviewedGroup } from './review.js';
 
 const ST = { M: ['M', 'st-M', 'modified'], A: ['A', 'st-A', 'added'], '?': ['U', 'st-A', 'untracked'], D: ['D', 'st-D', 'deleted'], R: ['R', 'st-R', 'renamed'], C: ['C', 'st-R', 'copied'], T: ['T', 'st-M', 'type changed'] };
 
@@ -92,24 +92,32 @@ export class CompareView {
     const comments = (S.session?.comments || []).filter(c => (c.ref || '') === this.commentRef());
     const maxChange = Math.max(1, ...d.files.map(f => Math.max(0, f.add) + Math.max(0, f.del)));
     clear(this.list);
-    this.list.append(h('div', { class: 'section-title', style: { cursor: 'default' } }, h('span', { class: 'grow' }, `Changed files (${d.files.length})`)));
+    const [todo, done] = splitReviewed(d.files);
+    this.list.append(h('div', { class: 'section-title', style: { cursor: 'default' } }, h('span', { class: 'grow' }, `Changed files (${d.files.length})`),
+      done.length ? h('span', { class: 'muted', style: { textTransform: 'none', letterSpacing: 0 } }, `${done.length} reviewed`) : null));
     if (d.error) this.list.append(h('div', { class: 'pad warn' }, d.error));
     if (!d.files.length) this.list.append(h('div', { class: 'pad muted' }, 'No differences.'));
-    d.files.forEach((f, i) => {
+    else if (!todo.length) this.list.append(h('div', { class: 'pad muted' }, 'All files reviewed.'));
+    const row = (f) => {
       const [letter, cls, label] = ST[f.status] || [f.status, '', f.status];
+      const st = reviewedState(f);
       const n = comments.filter(c => c.file === f.path).length;
       const total = Math.max(0, f.add) + Math.max(0, f.del);
       const w = Math.round(40 * total / maxChange);
       const addW = total ? Math.round(w * Math.max(0, f.add) / total) : 0;
-      this.list.append(h('div', { class: `cmp-file ${f.path === this.selected ? 'sel' : ''}`, title: f.orig ? `${f.orig} → ${f.path}` : f.path, onclick: () => { this.selected = f.path; this.renderList(); this.showFile(); } },
+      return h('div', { class: `cmp-file ${f.path === this.selected ? 'sel' : ''} ${st === 'yes' ? 'rv-done' : ''}`, title: f.orig ? `${f.orig} → ${f.path}` : f.path, onclick: () => { this.selected = f.path; this.renderList(); this.showFile(); } },
+        reviewedToggle(f, () => this.afterReviewed()),
         h('span', { class: `stc ${cls}`, title: label }, letter),
         h('div', { class: 'grow', style: { minWidth: 0 } },
-          h('div', { class: 'ellipsis' }, basename(f.path), n ? h('span', { class: 'badge blue', style: { marginLeft: '6px' } }, String(n)) : null),
+          h('div', { class: 'ellipsis' }, basename(f.path), n ? h('span', { class: 'badge blue', style: { marginLeft: '6px' } }, String(n)) : null,
+            st === 'stale' ? h('span', { class: 'badge yellow', style: { marginLeft: '6px' }, title: 'Changed since you marked it reviewed' }, 'changed') : null),
           h('div', { class: 'ellipsis muted', style: { fontSize: '11px' } }, f.orig ? `${f.orig} →` : dirname(f.path))),
         f.add < 0 ? h('span', { class: 'muted', style: { fontSize: '11px' } }, 'bin')
           : h('span', { class: 'cmp-counts' }, h('span', { class: 'add' }, `+${f.add}`), h('span', { class: 'del' }, `−${f.del}`),
-            h('span', { class: 'cmp-bar-g' }, h('i', { class: 'a', style: { width: addW + 'px' } }), h('i', { class: 'd', style: { width: (w - addW) + 'px' } })))));
-    });
+            h('span', { class: 'cmp-bar-g' }, h('i', { class: 'a', style: { width: addW + 'px' } }), h('i', { class: 'd', style: { width: (w - addW) + 'px' } }))));
+    };
+    for (const f of todo) this.list.append(row(f));
+    this.list.append(reviewedGroup('reviewedOpen.compare', done, row, () => this.renderList()));
     if (d.to && d.commits.length) {
       this.list.append(h('div', { class: 'section-title', style: { cursor: 'default', marginTop: '8px' } }, h('span', { class: 'grow' }, `Commits (${d.commits.length})`)),
         d.commits.slice().reverse().map(c => h('div', { class: 'list-row', title: `${c.hash}\n${c.author} · ${c.date}`, onclick: () => app.openCommit(c.hash, c.subject) },
@@ -117,8 +125,26 @@ export class CompareView {
     }
   }
 
+  /** Files in the order the list shows them: to review first, then reviewed. */
+  ordered() { return this.data ? splitReviewed(this.data.files).flat() : []; }
+
+  afterReviewed() { this.renderList(); this.showFile(); }
+
+  /** Toggle the selected file's reviewed mark; when marking, jump to the next file still to review. */
+  async toggleReviewed(f) {
+    const on = reviewedState(f) !== 'yes';
+    if (!await setReviewed([f], on)) return;
+    if (on) {
+      const files = this.data.files;
+      const i = files.indexOf(f);
+      const next = [...files.slice(i + 1), ...files.slice(0, i)].find(x => reviewedState(x) !== 'yes');
+      if (next) this.selected = next.path;
+    }
+    this.afterReviewed();
+  }
+
   move(delta) {
-    const files = this.data ? this.data.files : [];
+    const files = this.ordered();
     const i = files.findIndex(f => f.path === this.selected);
     const n = files[i + delta];
     if (!n) return;
@@ -134,7 +160,8 @@ export class CompareView {
     if (!f) { this.right.append(h('div', { class: 'diff-empty' }, d && d.files.length ? 'Select a file.' : 'Nothing to compare.')); return; }
     const { from, to, dots } = this.spec;
     const oldRef = dots === 3 ? (d.mergeBase || from) : from;
-    const idx = d.files.indexOf(f);
+    const order = this.ordered();
+    const idx = order.indexOf(f);
     const load = async () => {
       const q = to
         ? { mode: 'range', base: `${from}${dots === 2 ? '..' : '...'}${to}`, path: f.path, context: 4 }
@@ -158,9 +185,11 @@ export class CompareView {
       h('span', { class: 'path grow mono', title: f.orig ? `${f.orig} → ${f.path}` : f.path }, f.orig ? `${f.orig} → ${f.path}` : f.path),
       h('span', { class: 'cmp-sides', title: `Left: ${from}${dots === 3 ? ` (merge base ${oldRef})` : ''}\nRight: ${to || 'working tree'}\nClick a line number to comment (right side = ${to || 'working tree'} line numbers)` },
         h('span', { class: 'del' }, (dots === 3 ? oldRef : from).slice(0, 12)), ' → ', h('span', { class: 'add' }, to || 'working tree')),
+      h('button', { class: `btn small rv-btn ${reviewedState(f)}`, title: reviewedState(f) === 'yes' ? 'Marked as reviewed. Click to undo' : 'Mark as reviewed and go to the next file to review', onclick: guard(() => this.toggleReviewed(f)) },
+        icon('check', 13), reviewedState(f) === 'yes' ? 'Reviewed' : reviewedState(f) === 'stale' ? 'Changed. Mark reviewed' : 'Mark reviewed'),
       h('button', { class: 'btn small', onclick: () => this.diff.toggleMode() }, 'Unified / Side by side'),
       h('button', { class: 'iconbtn', title: 'Previous file', disabled: idx <= 0, onclick: () => this.move(-1) }, icon('arrowUp')),
-      h('button', { class: 'iconbtn', title: 'Next file', disabled: idx >= d.files.length - 1, onclick: () => this.move(1) }, icon('arrowDown')),
+      h('button', { class: 'iconbtn', title: 'Next file', disabled: idx >= order.length - 1, onclick: () => this.move(1) }, icon('arrowDown')),
       !to && f.status !== 'D' ? h('button', { class: 'btn small', onclick: () => app.openFile(f.path) }, 'Open file') : null);
     this.right.append(head, this.diff.el);
     await this.diff.refresh();

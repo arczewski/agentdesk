@@ -826,6 +826,25 @@ public static class Api
                     s[k] = v;
                     changes[k] = v;
                 }
+            // files marked as reviewed: path -> content fingerprint at the time of marking
+            if (b["reviewed"] is JsonArray rv)
+            {
+                var map = s["reviewed"] as JsonObject ?? new JsonObject();
+                foreach (var e in rv)
+                {
+                    var p = e.S("path");
+                    if (p.Length == 0) continue;
+                    app.Resolve(p);
+                    map[p] = e.S("fp");
+                }
+                s["reviewed"] = map;
+                changes["reviewed"] = rv.Count;
+            }
+            if (b["unreviewed"] is JsonArray un && s["reviewed"] is JsonObject rmap)
+            {
+                foreach (var p in un.StrList()) rmap.Remove(p);
+                changes["unreviewed"] = un.Count;
+            }
             if (b["compare"] is JsonObject || b.B("resetCompare"))
             {
                 var c = b.B("resetCompare") ? null : ParseCompare(b["compare"]);
