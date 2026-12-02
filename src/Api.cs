@@ -947,6 +947,7 @@ public static class Api
         {
             c["round"] = Store.NextRound(s);
             s.Arr("comments").Add(c.DeepClone());
+            Store.Unreview(s, file);
         });
         app.Store.Event(sid, new JsonObject { ["type"] = "comment-added", ["comment"] = c.DeepClone() });
         return c;

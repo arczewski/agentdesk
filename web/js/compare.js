@@ -1,11 +1,12 @@
 // Compare view: branch/commit B against A (or A against the working tree).
-// Left: changed files with stats and comment counts, commits in the range.
+// Left: changed files with stats and comment counts, commits in the range — hidden when this is the active
+// review session's comparison, whose Review panel (sidebar) already lists the same files in the same groups.
 // Right: side-by-side (or unified) diff of the selected file; click line numbers to comment.
 
 import { icon } from './icons.js';
 import { h, api, S, app, toast, guard, clear, qs, basename, dirname, lsGet, lsSet } from './util.js';
 import { DiffView } from './diff.js';
-import { compareLabel, openCommentCounts, commentBadge, reviewedState, reviewedToggle, setReviewed, groupFiles, fileGroups } from './review.js';
+import { compareLabel, openCommentCounts, commentBadge, reviewedState, reviewedToggle, setReviewed, groupFiles, fileGroups, nextToReview, markCompareSelection, isSessionCompare } from './review.js';
 
 const ST = { M: ['M', 'st-M', 'modified'], A: ['A', 'st-A', 'added'], '?': ['U', 'st-A', 'untracked'], D: ['D', 'st-D', 'deleted'], R: ['R', 'st-R', 'renamed'], C: ['C', 'st-R', 'copied'], T: ['T', 'st-M', 'type changed'] };
 
@@ -33,7 +34,7 @@ export class CompareView {
         h('button', { class: 'btn small', onclick: guard(() => this.apply()) }, 'Compare'),
         h('span', { class: 'grow' }), this.stats,
         h('button', { class: 'btn small review primary', title: 'Use this comparison in the active review session and run the review agent', onclick: guard(() => app.reviewCompare(this.spec)) }, icon('play', 14), 'Review this comparison')),
-      h('div', { class: 'split' }, h('div', { class: 'left' }, this.list), this.right));
+      h('div', { class: 'split' }, this.leftEl = h('div', { class: 'left' }, this.list), this.right));
     this.fillInputs();
     this.loadRefs();
   }
@@ -77,12 +78,17 @@ export class CompareView {
       h('span', null, `${d.files.length} file${d.files.length === 1 ? '' : 's'}`),
       h('span', { class: 'add' }, `+${d.add}`), h('span', { class: 'del' }, `−${d.del}`),
       d.to ? h('span', { class: 'muted' }, `${d.commits.length} commit${d.commits.length === 1 ? '' : 's'}`) : null);
-    if (!d.files.some(f => f.path === this.selected)) this.selected = d.files[0] ? d.files[0].path : '';
+    if (!d.files.some(f => f.path === this.selected)) this.selected = (this.ordered()[0] || {}).path || '';
+    this.syncLayout();
     this.renderList();
     await this.showFile();
   }
 
-  onSession() { this.renderList(); if (this.diff) this.diff.onSession(); }
+  onSession() { this.syncLayout(); this.renderList(); if (this.diff) this.diff.onSession(); }
+
+  /** The session's own comparison is navigated from the Review panel; other comparisons keep their file list here. */
+  usesSidebar() { return isSessionCompare(this.spec); }
+  syncLayout() { this.leftEl.style.display = this.usesSidebar() ? 'none' : ''; }
 
   commentRef() { return this.spec.to || ''; }
 
@@ -92,6 +98,7 @@ export class CompareView {
     const openCounts = openCommentCounts(this.commentRef());
     const maxChange = Math.max(1, ...d.files.map(f => Math.max(0, f.add) + Math.max(0, f.del)));
     clear(this.list);
+    const groups = groupFiles(d.files, openCounts), order = groups.flat();
     if (d.error) this.list.append(h('div', { class: 'pad warn' }, d.error));
     if (!d.files.length) this.list.append(h('div', { class: 'pad muted' }, 'No differences.'));
     const row = (f) => {
@@ -101,7 +108,7 @@ export class CompareView {
       const w = Math.round(40 * total / maxChange);
       const addW = total ? Math.round(w * Math.max(0, f.add) / total) : 0;
       return h('div', { class: `cmp-file ${f.path === this.selected ? 'sel' : ''} ${st === 'yes' ? 'rv-done' : ''}`, title: f.orig ? `${f.orig} → ${f.path}` : f.path, onclick: () => { this.selected = f.path; this.renderList(); this.showFile(); } },
-        reviewedToggle(f, () => this.afterReviewed()),
+        reviewedToggle(f, (on) => this.afterMark(f, on, order)),
         h('span', { class: `stc ${cls}`, title: label }, letter),
         h('div', { class: 'grow', style: { minWidth: 0 } },
           h('div', { class: 'ellipsis' }, basename(f.path), commentBadge(openCounts.get(f.path)),
@@ -111,7 +118,7 @@ export class CompareView {
           : h('span', { class: 'cmp-counts' }, h('span', { class: 'add' }, `+${f.add}`), h('span', { class: 'del' }, `−${f.del}`),
             h('span', { class: 'cmp-bar-g' }, h('i', { class: 'a', style: { width: addW + 'px' } }), h('i', { class: 'd', style: { width: (w - addW) + 'px' } }))));
     };
-    if (d.files.length) this.list.append(...fileGroups('fileGroup.compare', groupFiles(d.files, openCounts), row, () => this.renderList()));
+    if (d.files.length) this.list.append(...fileGroups('fileGroup.compare', groups, row, () => this.renderList()));
     if (d.to && d.commits.length) {
       this.list.append(h('div', { class: 'section-title', style: { cursor: 'default', marginTop: '8px' } }, h('span', { class: 'grow' }, `Commits (${d.commits.length})`)),
         d.commits.slice().reverse().map(c => h('div', { class: 'list-row', title: `${c.hash}\n${c.author} · ${c.date}`, onclick: () => app.openCommit(c.hash, c.subject) },
@@ -124,14 +131,18 @@ export class CompareView {
 
   afterReviewed() { this.renderList(); this.showFile(); }
 
-  /** Toggle the selected file's reviewed mark; when marking, jump to the next file still to review. */
+  /** Toggle a file's reviewed mark (the Mark reviewed button). */
   async toggleReviewed(f) {
     const on = reviewedState(f) !== 'yes';
+    const order = this.ordered();
     if (!await setReviewed([f], on)) return;
-    if (on) {
-      const files = this.data.files;
-      const i = files.indexOf(f);
-      const next = [...files.slice(i + 1), ...files.slice(0, i)].find(x => reviewedState(x) !== 'yes');
+    this.afterMark(f, on, order);
+  }
+
+  /** After marking the file on screen as reviewed, open the next file still to review (in list order). */
+  afterMark(f, on, order = this.ordered()) {
+    if (on && f.path === this.selected) {
+      const next = nextToReview(order, f);
       if (next) this.selected = next.path;
     }
     this.afterReviewed();
@@ -148,6 +159,7 @@ export class CompareView {
   }
 
   async showFile() {
+    markCompareSelection(this.spec, this.selected);
     clear(this.right);
     const d = this.data;
     const f = d && d.files.find(x => x.path === this.selected);

@@ -11,7 +11,7 @@ import { ReviewPanel, HistoryPanel, SessionView, loadActiveSession, runAction, s
 import { SettingsView, reviewProjectSettings } from './settings.js';
 import { SteeringPanel } from './steering.js';
 import { CompareView, rememberCompare } from './compare.js';
-import { compareLabel, openCommentCounts, commentBadge } from './review.js';
+import { compareLabel, openCommentCounts, commentBadge, markCompareSelection } from './review.js';
 import { ACTIONS, actionFor, pretty } from './keys.js';
 
 let views = {};
@@ -334,13 +334,18 @@ app.openCompare = async (spec = {}, path = '') => {
     if (path && path !== same.obj.selected) { same.obj.selected = path; same.obj.renderList(); await same.obj.showFile(); }
     return;
   }
+  if (S.session && S.sessionCompare === undefined) await views.review.refreshChanges().catch(() => {});  // which comparison the session reviews
   const v = new CompareView({ ...spec, path });
   const t = openTab({ id: `compare:${Math.random().toString(36).slice(2)}`, title: v.title(), tooltip: 'Compare', icon: 'diff', el: v.el, obj: v,
     reopen: () => app.openCompare({ ...v.spec }, v.selected) });
   v.tabRec = t;
-  try { await v.refresh(); rememberCompare(v.spec); t.tabEl.querySelector('.t').textContent = v.title(); }
-  catch (e) { errToast(e); }
+  try {
+    await v.refresh(); rememberCompare(v.spec); t.tabEl.querySelector('.t').textContent = v.title();
+    if (v.usesSidebar() && (currentView !== 'review' || document.getElementById('sidebar').classList.contains('hidden'))) app.showView('review');  // its file list lives there
+  } catch (e) { errToast(e); }
 };
+/** The Review panel learned (or changed) the session's comparison: compare tabs decide again where their file list goes. */
+app.syncCompareTabs = () => { for (const t of allTabs()) if (t.obj instanceof CompareView) { t.obj.syncLayout(); markCompareSelection(t.obj.spec, t.obj.selected); } };
 app.updateCompareTab = (v) => { if (v.tabRec) v.tabRec.tabEl.querySelector('.t').textContent = v.title(); rememberCompare(v.spec); };
 
 /** Make the active review session review this comparison (creating one if needed) and run Review. */
@@ -528,6 +533,7 @@ app.onSessionChanged = () => {
   updateActivity();
   app.updateStatusbar();
   if (currentView === 'review') views.review.render().catch(() => {});
+  else if (allTabs().some(t => t.obj instanceof CompareView)) views.review.refreshChanges().then(() => app.syncCompareTabs()).catch(() => {});
   if (currentView === 'history') views.history.render().catch(() => {});
   for (const t of allTabs()) if (t.obj && t.obj.onSession) t.obj.onSession();
   app.updateCommentBadges();

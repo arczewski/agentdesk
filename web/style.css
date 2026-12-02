@@ -477,6 +477,7 @@ table.kv td:first-child { color: var(--fg3); white-space: nowrap; }
 .cmp-file { display: flex; align-items: center; gap: 8px; padding: 5px 10px; margin: 0 4px; border-radius: 5px; cursor: pointer; color: var(--fg2); }
 .cmp-file:hover { background: var(--bg3); color: var(--fg); }
 .cmp-file.sel { background: var(--accent-soft); color: var(--fg); }
+.rv-changes .list-row.sel { background: var(--accent-soft); color: var(--fg); }
 .cmp-counts { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; flex-shrink: 0; }
 .cmp-bar-g { display: inline-flex; height: 6px; border-radius: 3px; overflow: hidden; background: var(--bg4); }
 .cmp-bar-g i { display: block; height: 100%; }
@@ -628,11 +629,11 @@ textarea.session-raw { min-height: 52vh; font-size: 12px; white-space: pre; tab-
 /* C#: the familiar Visual Studio palette (dark themes / light theme); wireframe & terminal keep theirs */
 :root:not([data-theme="light"]):not([data-theme="wireframe"]):not([data-theme="terminal"]) .lang-cs {
   --t-kw: #569cd6; --t-const: #569cd6; --t-type: #4ec9b0; --t-fn: #dcdcaa; --t-str: #d69d85; --t-com: #57a64a;
-  --t-num: #b5cea8; --t-meta: #9b9b9b; --t-id: #9cdcfe; --t-op: #d4d4d4; --t-pun: #d4d4d4; --t-prop: #9cdcfe;
+  --t-num: #b5cea8; --t-meta: #9b9b9b; --t-id: #dcdcdc; --t-op: #d4d4d4; --t-pun: #d4d4d4; --t-prop: #9cdcfe;
   --t-br0: #ffd700; --t-br1: #da70d6; --t-br2: #179fff;
 }
 :root[data-theme="light"] .lang-cs {
   --t-kw: #0000ff; --t-const: #0000ff; --t-type: #2b91af; --t-fn: #74531f; --t-str: #a31515; --t-com: #008000;
-  --t-num: #098658; --t-meta: #808080; --t-id: #1f377f; --t-op: #1f2328; --t-pun: #1f2328; --t-prop: #1f377f;
+  --t-num: #098658; --t-meta: #808080; --t-id: #1f2328; --t-op: #1f2328; --t-pun: #1f2328; --t-prop: #1f377f;
   --t-br0: #0431fa; --t-br1: #319331; --t-br2: #7b3814;
 }

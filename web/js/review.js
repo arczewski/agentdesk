@@ -194,13 +194,13 @@ export async function setReviewed(files, on) {
   return true;
 }
 
-/** Round check button used in file lists: toggles the reviewed mark. */
+/** Round check button used in file lists: toggles the reviewed mark; `after(on)` runs once it is saved. */
 export function reviewedToggle(f, after) {
   const st = reviewedState(f);
   return h('button', {
     class: `rv-toggle ${st}`,
     title: st === 'yes' ? 'Reviewed. Click to mark as not reviewed' : st === 'stale' ? 'Changed since you marked it reviewed. Click to mark reviewed again' : 'Mark as reviewed',
-    onclick: guard(async (e) => { e.stopPropagation(); if (await setReviewed([f], st !== 'yes')) after && after(); }),
+    onclick: guard(async (e) => { e.stopPropagation(); const on = st !== 'yes'; if (await setReviewed([f], on)) after && after(on); }),
   }, icon('check', 12));
 }
 
@@ -209,6 +209,22 @@ export function groupFiles(files, openCounts) {
   const commented = [], todo = [], done = [];
   for (const f of files) (openCounts.get(f.path) ? commented : reviewedState(f) === 'yes' ? done : todo).push(f);
   return [commented, todo, done];
+}
+
+/** The compare tab shows `path` of `spec`: highlight it in the Review panel's file list when that is the session's comparison. */
+export function markCompareSelection(spec, path) {
+  S.compareSel = { label: compareLabel(spec), path };
+  const mine = S.sessionCompare && compareLabel(S.sessionCompare) === S.compareSel.label;
+  for (const r of document.querySelectorAll('.rv-changes .list-row[data-path]')) r.classList.toggle('sel', mine && r.dataset.path === path);
+}
+
+/** True when `spec` is what the active review session reviews (its file list is in the Review panel). */
+export const isSessionCompare = (spec) => !!S.sessionCompare && compareLabel({ dots: 3, ...S.sessionCompare }) === compareLabel({ dots: 3, ...spec });
+
+/** The next file still to review after `f` in `order` (wrapping around), or null. */
+export function nextToReview(order, f) {
+  const i = order.findIndex(x => x.path === f.path);
+  return [...order.slice(i + 1), ...order.slice(0, Math.max(0, i))].find(x => x.path !== f.path && reviewedState(x) !== 'yes') || null;
 }
 
 /** Foldable file group ("With comments", "Changed files", "Reviewed"); folded state remembered per key. */
@@ -363,9 +379,11 @@ export class ReviewPanel {
 
   async refreshChanges() {
     const s = S.session;
-    if (!s || s.kind === 'adapt' || !S.state.isRepo) { this.changes = null; return; }
+    if (!s || s.kind === 'adapt' || !S.state.isRepo) { this.changes = null; S.sessionCompare = null; app.syncCompareTabs && app.syncCompareTabs(); return; }
     const spec = s.compare && s.compare.from ? s.compare : { from: s.base || (await api('/api/git/defaultbase')).base, to: '', dots: 3 };
     try { this.changes = { spec, ...(await api(`/api/git/compare?${qs(spec)}`)) }; } catch (e) { this.changes = { spec, files: [], error: e.message }; }
+    S.sessionCompare = { ...spec, from: this.changes.from || spec.from };
+    app.syncCompareTabs && app.syncCompareTabs();
   }
 
   async render(refetch = true) {
@@ -437,7 +455,7 @@ export class ReviewPanel {
     if (this.changes) {
       const spec = this.changes.spec;
       const files = this.changes.files || [];
-      const list = h('div');
+      const list = h('div', { class: 'rv-changes' });
       list.append(h('div', { class: 'pad col', style: { paddingTop: '2px', gap: '4px' } },
         h('div', { class: 'row wrap', style: { fontSize: '12px' } },
           h('span', { class: 'muted' }, 'Reviewing'), h('span', { class: 'mono', style: { color: 'var(--fg)' } }, compareLabel(spec)),
@@ -450,17 +468,24 @@ export class ReviewPanel {
       const ref = spec.to || '';
       const redraw = () => this.render(false);
       const openCounts = openCommentCounts(ref);
+      const groups = groupFiles(files, openCounts);
+      const order = groups.flat();
+      const afterMark = (f) => (on) => {
+        const next = on && nextToReview(order, f);
+        if (next) app.openCompare(spec, next.path);
+        redraw();
+      };
       const row = (f) => {
         const st = reviewedState(f);
-        return h('div', { class: `list-row ${st === 'yes' ? 'rv-done' : ''}`, title: f.path, onclick: () => app.openCompare(spec, f.path) },
-          reviewedToggle(f, redraw),
+        const sel = S.compareSel && S.compareSel.label === compareLabel(S.sessionCompare) && S.compareSel.path === f.path;
+        return h('div', { class: `list-row ${st === 'yes' ? 'rv-done' : ''} ${sel ? 'sel' : ''}`, title: f.path, 'data-path': f.path, onclick: () => app.openCompare(spec, f.path) },
+          reviewedToggle(f, afterMark(f)),
           h('span', { class: `stc st-${f.status === '?' ? 'A' : f.status}` }, f.status === '?' ? 'U' : f.status),
           h('span', { class: 'path grow' }, f.path), commentBadge(openCounts.get(f.path)),
           st === 'stale' ? h('span', { class: 'badge yellow', title: 'Changed since you marked it reviewed' }, 'changed') : null,
           f.add >= 0 ? h('span', { class: 'cmp-counts' }, h('span', { class: 'add' }, `+${f.add}`), h('span', { class: 'del' }, `−${f.del}`)) : null,
           !spec.to ? h('span', { class: 'acts' }, h('button', { class: 'iconbtn', title: 'Open file', onclick: (e) => { e.stopPropagation(); app.openFile(f.path); } }, icon('external'))) : null);
       };
-      const groups = groupFiles(files, openCounts);
       const done = groups[2];
       if (!files.length && !this.changes.error) list.append(h('div', { class: 'pad muted' }, 'No changes in this comparison.'));
       else list.append(...fileGroups('fileGroup.panel', groups, row, redraw));

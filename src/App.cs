@@ -439,7 +439,13 @@ public sealed class App
             {
                 // Re-imports (the file is rewritten while the agent works) replace this round's earlier import.
                 var cs = s.Arr("comments");
-                foreach (var old in cs.Where(c => c.S("author") == "agent" && c.L("round") == n && c.S("status") == "pending").ToList()) cs.Remove(old);
+                static string Key(JsonNode c) => $"{c.S("file")}\n{c.L("line")}\n{c.S("text").Trim()}";
+                var previous = new HashSet<string>();
+                foreach (var old in cs.Where(c => c.S("author") == "agent" && c.L("round") == n && c.S("status") == "pending").ToList())
+                {
+                    previous.Add(Key(old));
+                    cs.Remove(old);
+                }
                 foreach (var c in cs.OfType<JsonObject>())
                     if (c["replies"] is JsonArray reps)
                         foreach (var old in reps.Where(r => r.S("author") == "agent" && r.L("round") == n).ToList()) reps.Remove(old);
@@ -465,12 +471,15 @@ public sealed class App
                     var file = c.S("file");
                     if (file.StartsWith("./")) file = file[2..];
                     if (file.Length == 0 && action != "review") continue; // a summary line, not anchored anywhere
-                    cs.Add(new JsonObject
+                    var added = new JsonObject
                     {
                         ["id"] = Util.ShortId(), ["author"] = "agent", ["file"] = file.Replace('\\', '/'),
                         ["line"] = c.L("line"), ["endLine"] = c.L("endLine"), ["severity"] = c.S("severity"), ["text"] = text,
                         ["status"] = "pending", ["round"] = n, ["created"] = Util.Now(),
-                    });
+                    };
+                    cs.Add(added);
+                    // only a finding that is new (not the same one re-imported) reopens the file
+                    if (!previous.Contains(Key(added))) Store.Unreview(s, added.S("file"));
                     imported++;
                 }
             }

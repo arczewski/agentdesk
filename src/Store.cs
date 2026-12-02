@@ -97,6 +97,12 @@ public sealed class Store(string dir)
 
     /// Number for the next round: one past the highest existing one (rounds can be deleted, so not count + 1;
     /// a reused number would overwrite or mix up the old round's files).
+    /// A new comment on a file reopens it for review: drop its reviewed mark.
+    public static void Unreview(JsonNode session, string file)
+    {
+        if (file.Length > 0 && session["reviewed"] is JsonObject m) m.Remove(file);
+    }
+
     public static long NextRound(JsonNode session) =>
         session["rounds"].Items().Select(r => r.L("n")).DefaultIfEmpty(0).Max() + 1;
 

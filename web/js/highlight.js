@@ -21,7 +21,7 @@ const CS_TYPES = set('bool byte sbyte char decimal double float int uint nint nu
 const LANGS = {
   js: { kw: JS_KW, consts: JS_CONST, types: JS_TYPES, template: true, decorators: true, regexHint: true },
   ts: { kw: new Set([...JS_KW, ...TS_KW]), consts: JS_CONST, types: JS_TYPES, template: true, decorators: true },
-  cs: { kw: CS_KW, consts: CS_CONST, types: CS_TYPES, verbatim: true, preproc: true },
+  cs: { kw: CS_KW, consts: CS_CONST, types: CS_TYPES, verbatim: true, preproc: true, builtinKw: true, pascalMembers: true },
   json: { kw: new Set(), consts: set('true false null'), types: new Set(), jsonKeys: true },
 };
 
@@ -48,6 +48,18 @@ export function tokenize(lang, line, state) {
 // ------------------------------------------------------------------ C-like (JS/TS/C#/JSON)
 
 const ID_START = /[A-Za-z_$]/;
+
+/** C#: PascalCase is used for types and members alike; guess which one this word is from its neighbours. */
+function pascalKind(w, before, after) {
+  if (/^I[A-Z]/.test(w)) return 'type';                                                    // interface
+  if (/\b(new|as|is|typeof|class|struct|interface|record|enum|using|namespace|where|catch)\s*\(?\s*$/.test(before)) return 'type';
+  if (/<\s*$/.test(before) || /^\s*>/.test(after)) return 'type';                          // generic argument
+  if (/^\s*(<|\[\]|\?\s+[A-Za-z_@]|\s+[A-Za-z_@])/.test(after)) return 'type';          // declaration: Foo x, Foo<T>, Foo[] x, Foo? x
+  if (/\(\s*$/.test(before) && /^\s*\)\s*[A-Za-z_@(]/.test(after)) return 'type';       // cast
+  if (/\[\s*$/.test(before) && /^\s*\]/.test(after)) return 'type';                      // attribute
+  if (/^\s*\./.test(after) && !/\.\s*$/.test(before)) return 'type';                     // static access: File.Exists
+  return 'prop';                                                                           // property / field / enum member
+}
 function clike(line, st, cfg) {
   const out = [];
   let mode = st.mode, depth = st.depth;
@@ -101,11 +113,13 @@ function clike(line, st, cfg) {
     if (ID_START.test(c)) {
       const w = /^[A-Za-z_$][\w$]*/.exec(line.slice(i))[0];
       let t = 'id';
+      const before = line.slice(0, i), after = line.slice(i + w.length);
       if (cfg.kw.has(w)) t = 'kw';
       else if (cfg.consts.has(w)) t = 'const';
-      else if (cfg.types.has(w)) t = 'type';
-      else if (/^\s*\(/.test(line.slice(i + w.length))) t = 'fn';
-      else if (/^[A-Z]/.test(w)) t = 'type';
+      else if (cfg.types.has(w)) t = cfg.builtinKw ? 'kw' : 'type';
+      else if (cfg.pascalMembers && /\bnew\s+$/.test(before) && /^[A-Z]/.test(w)) t = 'type';
+      else if (/^\s*\(/.test(after)) t = 'fn';
+      else if (/^[A-Z]/.test(w)) t = cfg.pascalMembers ? pascalKind(w, before, after) : 'type';
       else if (cfg.jsonKeys) t = 'id';
       push(t, w); i += w.length; continue;
     }
