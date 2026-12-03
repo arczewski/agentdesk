@@ -149,6 +149,7 @@ label.chk { display: inline-flex; align-items: center; gap: 6px; cursor: pointer
 .section.collapsed .section-title .chev { transform: rotate(-90deg); }
 .section-title .acts { display: none; gap: 2px; }
 .section-title:hover .acts { display: flex; }
+.section-title .acts:has(> .seg.mini) { display: flex; }  /* view switches stay visible */
 .section.collapsed .section-content { display: none; }
 .pad { padding: 8px 12px; }
 
@@ -523,6 +524,12 @@ table.kv td:first-child { color: var(--fg3); white-space: nowrap; }
 .rv-group { margin-top: 4px; border-top: 1px solid var(--border); padding-top: 2px; }
 .rv-group-head { display: flex; align-items: center; gap: 6px; padding: 4px 10px; margin: 0 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--fg3, var(--fg2)); cursor: pointer; border-radius: 5px; }
 .rv-group-head:hover { background: var(--bg3); }
+.tree-dir { display: flex; align-items: center; gap: 5px; padding: 3px 10px; margin: 0 4px; border-radius: 5px; font-size: 12px; color: var(--fg2); cursor: pointer; }
+.tree-dir:hover { background: var(--bg3); color: var(--fg); }
+.tree-dir .muted { font-size: 11px; }
+.seg.mini { padding: 1px; gap: 1px; border-radius: 6px; vertical-align: middle; }
+.seg.mini button { padding: 2px 6px; border-radius: 5px; display: inline-flex; align-items: center; }
+.cmp-list-head { display: flex; justify-content: flex-end; padding: 4px 8px 0; }
 .rv-group-head .iconbtn { width: 20px; height: 20px; }
 .rv-group:first-child, .pad + .rv-group, .warn + .rv-group { border-top: 0; margin-top: 0; }
 .rv-empty { padding: 3px 14px 6px 30px; font-size: 12px; }

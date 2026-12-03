@@ -6,7 +6,7 @@
 import { icon } from './icons.js';
 import { h, api, S, app, toast, guard, clear, qs, basename, dirname, lsGet, lsSet } from './util.js';
 import { DiffView } from './diff.js';
-import { compareLabel, openCommentCounts, commentBadge, reviewedState, reviewedToggle, setReviewed, groupFiles, fileGroups, nextToReview, markCompareSelection, isSessionCompare } from './review.js';
+import { fileModeToggle, compareLabel, openCommentCounts, commentBadge, reviewedState, reviewedToggle, setReviewed, groupFiles, fileGroups, nextToReview, markCompareSelection, isSessionCompare } from './review.js';
 
 const ST = { M: ['M', 'st-M', 'modified'], A: ['A', 'st-A', 'added'], '?': ['U', 'st-A', 'untracked'], D: ['D', 'st-D', 'deleted'], R: ['R', 'st-R', 'renamed'], C: ['C', 'st-R', 'copied'], T: ['T', 'st-M', 'type changed'] };
 
@@ -101,7 +101,7 @@ export class CompareView {
     const groups = groupFiles(d.files, openCounts), order = groups.flat();
     if (d.error) this.list.append(h('div', { class: 'pad warn' }, d.error));
     if (!d.files.length) this.list.append(h('div', { class: 'pad muted' }, 'No differences.'));
-    const row = (f) => {
+    const row = (f, { tree } = {}) => {
       const [letter, cls, label] = ST[f.status] || [f.status, '', f.status];
       const st = reviewedState(f);
       const total = Math.max(0, f.add) + Math.max(0, f.del);
@@ -113,12 +113,13 @@ export class CompareView {
         h('div', { class: 'grow', style: { minWidth: 0 } },
           h('div', { class: 'ellipsis' }, basename(f.path), commentBadge(openCounts.get(f.path)),
             st === 'stale' ? h('span', { class: 'badge yellow', style: { marginLeft: '6px' }, title: 'Changed since you marked it reviewed' }, 'changed') : null),
-          h('div', { class: 'ellipsis muted', style: { fontSize: '11px' } }, f.orig ? `${f.orig} →` : dirname(f.path))),
+          f.orig || !tree ? h('div', { class: 'ellipsis muted', style: { fontSize: '11px' } }, f.orig ? `${f.orig} →` : dirname(f.path)) : null),
         f.add < 0 ? h('span', { class: 'muted', style: { fontSize: '11px' } }, 'bin')
           : h('span', { class: 'cmp-counts' }, h('span', { class: 'add' }, `+${f.add}`), h('span', { class: 'del' }, `−${f.del}`),
             h('span', { class: 'cmp-bar-g' }, h('i', { class: 'a', style: { width: addW + 'px' } }), h('i', { class: 'd', style: { width: (w - addW) + 'px' } }))));
     };
-    if (d.files.length) this.list.append(...fileGroups('fileGroup.compare', groups, row, () => this.renderList()));
+    if (d.files.length) this.list.append(h('div', { class: 'cmp-list-head' }, fileModeToggle(() => this.renderList())),
+      ...fileGroups('fileGroup.compare', groups, row, () => this.renderList()));
     if (d.to && d.commits.length) {
       this.list.append(h('div', { class: 'section-title', style: { cursor: 'default', marginTop: '8px' } }, h('span', { class: 'grow' }, `Commits (${d.commits.length})`)),
         d.commits.slice().reverse().map(c => h('div', { class: 'list-row', title: `${c.hash}\n${c.author} · ${c.date}`, onclick: () => app.openCommit(c.hash, c.subject) },

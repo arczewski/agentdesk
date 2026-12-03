@@ -622,6 +622,12 @@ app.applyTheme = (name) => {
 };
 app.applyTheme(lsGet('theme', 'dark'));
 
+/** The changed-files List / Folders switch is shared: redraw the Review panel and every compare view. */
+app.onFileListMode = () => {
+  if (currentView === 'review') views.review.render(false).catch(() => {});
+  for (const t of allTabs()) if (t.obj instanceof CompareView) t.obj.renderList();
+};
+
 app.applyUiSettings = () => {
   app.applyTheme(S.settings?.merged?.theme);
   for (const t of allTabs()) if (t.obj instanceof FileEditor) t.obj.applySettings();

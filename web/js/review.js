@@ -445,7 +445,71 @@ export function reviewedToggle(f, after) {
 export function groupFiles(files, openCounts) {
   const commented = [], todo = [], done = [];
   for (const f of files) (openCounts.get(f.path) ? commented : reviewedState(f) === 'yes' ? done : todo).push(f);
+  // in the folder view, keep the order the tree shows (folders first), so next/previous file follows the screen
+  if (fileListMode() === 'tree') for (const g of [commented, todo, done]) g.sort((a, b) => treeCmp(a.path, b.path));
   return [commented, todo, done];
+}
+
+// ------------------------------------------------------------------ changed files: flat list or folder tree
+
+/** 'list' (full paths) or 'tree' (grouped in folders); one choice for the Review panel and compare views. */
+export const fileListMode = () => lsGet('fileListMode', 'list') === 'tree' ? 'tree' : 'list';
+
+/** Small List / Folders switch; `onChange()` redraws. */
+export function fileModeToggle(onChange) {
+  const b = (mode, ic, title) => h('button', { class: fileListMode() === mode ? 'on' : '', title,
+    onclick: (e) => { e.stopPropagation(); if (fileListMode() !== mode) { lsSet('fileListMode', mode); onChange(); app.onFileListMode?.(); } } }, icon(ic, 13));
+  return h('span', { class: 'seg mini' }, b('list', 'listFlat', 'Flat list with full paths'), b('tree', 'folder', 'Grouped in folders'));
+}
+
+/** Tree order: folders before files at each level, then by name. */
+function treeCmp(a, b) {
+  const x = a.split('/'), y = b.split('/');
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    if (x[i] === y[i]) continue;
+    const xd = i < x.length - 1, yd = i < y.length - 1;
+    if (xd !== yd) return xd ? -1 : 1;
+    return x[i].localeCompare(y[i], undefined, { numeric: true, sensitivity: 'base' });
+  }
+  return x.length - y.length;
+}
+
+const foldedDirs = new Set(lsGet('fileTree.folded', []));
+
+/** Rows for `files` as a folder tree (single-child folders joined like "src/app"). `row(f, {depth, tree})` draws a file. */
+function treeRows(key, files, row, onToggle) {
+  const root = { dirs: new Map(), files: [] };
+  for (const f of files) {
+    const parts = f.path.split('/');
+    let n = root;
+    for (const d of parts.slice(0, -1)) {
+      if (!n.dirs.has(d)) n.dirs.set(d, { dirs: new Map(), files: [] });
+      n = n.dirs.get(d);
+    }
+    n.files.push(f);
+  }
+  const count = (n) => n.files.length + [...n.dirs.values()].reduce((k, d) => k + count(d), 0);
+  const out = [];
+  const walk = (n, depth, prefix) => {
+    for (const [name0, d0] of [...n.dirs].sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true, sensitivity: 'base' }))) {
+      let name = name0, d = d0;
+      while (d.files.length === 0 && d.dirs.size === 1) { const [[k, v]] = d.dirs; name += '/' + k; d = v; }
+      const path = prefix + name;
+      const id = `${key}|${path}`;
+      const folded = foldedDirs.has(id);
+      out.push(h('div', { class: 'tree-dir', style: { paddingLeft: `${10 + depth * 14}px` }, title: path,
+        onclick: () => { if (folded) foldedDirs.delete(id); else foldedDirs.add(id); lsSet('fileTree.folded', [...foldedDirs]); onToggle(); } },
+        icon(folded ? 'chevronRight' : 'chevronDown', 12), icon('folder', 13), h('span', { class: 'ellipsis grow' }, name), h('span', { class: 'muted' }, String(count(d)))));
+      if (!folded) walk(d, depth + 1, path + '/');
+    }
+    for (const f of n.files) {
+      const el = row(f, { tree: true, depth });
+      el.style.marginLeft = `${4 + depth * 14}px`;
+      out.push(el);
+    }
+  };
+  walk(root, 0, '');
+  return out;
 }
 
 /** The compare tab shows `path` of `spec`: highlight it in the Review panel's file list when that is the session's comparison. */
@@ -471,7 +535,8 @@ export function fileGroup({ key, title, files, row, onToggle, actions = null, em
   wrap.append(h('div', { class: 'rv-group-head', title: open ? 'Fold' : 'Unfold', onclick: () => { lsSet(key, !open); onToggle(); } },
     icon(open ? 'chevronDown' : 'chevronRight', 12), h('span', { class: 'grow' }, `${title} (${files.length})`), files.length ? actions : null));
   if (open) {
-    if (files.length) for (const f of files) wrap.append(row(f));
+    if (files.length && fileListMode() === 'tree') wrap.append(...treeRows(key, files, row, onToggle));
+    else if (files.length) for (const f of files) wrap.append(row(f, { tree: false, depth: 0 }));
     else if (empty) wrap.append(h('div', { class: 'rv-empty muted' }, empty));
   }
   return wrap;
@@ -714,13 +779,13 @@ export class ReviewPanel {
         if (next) app.openCompare(spec, next.path);
         redraw();
       };
-      const row = (f) => {
+      const row = (f, { tree } = {}) => {
         const st = reviewedState(f);
         const sel = S.compareSel && S.compareSel.label === compareLabel(S.sessionCompare) && S.compareSel.path === f.path;
         return h('div', { class: `list-row ${st === 'yes' ? 'rv-done' : ''} ${sel ? 'sel' : ''}`, title: f.path, 'data-path': f.path, onclick: () => app.openCompare(spec, f.path) },
           reviewedToggle(f, afterMark(f)),
           h('span', { class: `stc st-${f.status === '?' ? 'A' : f.status}` }, f.status === '?' ? 'U' : f.status),
-          h('span', { class: 'path grow' }, f.path), commentBadge(openCounts.get(f.path)),
+          h('span', { class: 'path grow' }, tree ? f.path.split('/').pop() : f.path), commentBadge(openCounts.get(f.path)),
           st === 'stale' ? h('span', { class: 'badge yellow', title: 'Changed since you marked it reviewed' }, 'changed') : null,
           f.add >= 0 ? h('span', { class: 'cmp-counts' }, h('span', { class: 'add' }, `+${f.add}`), h('span', { class: 'del' }, `−${f.del}`)) : null,
           !spec.to ? h('span', { class: 'acts' }, h('button', { class: 'iconbtn', title: 'Open file', onclick: (e) => { e.stopPropagation(); app.openFile(f.path); } }, icon('external'))) : null);
@@ -728,7 +793,7 @@ export class ReviewPanel {
       const done = groups[2];
       if (!files.length && !this.changes.error) list.append(h('div', { class: 'pad muted' }, 'No changes in this comparison.'));
       else list.append(...fileGroups('fileGroup.panel', groups, row, redraw));
-      body.append(section(`Changes (${done.length ? `${done.length}/${files.length} reviewed` : files.length})`, list, { key: 'changes' }));
+      body.append(section(`Changes (${done.length ? `${done.length}/${files.length} reviewed` : files.length})`, list, { key: 'changes', actions: files.length ? [fileModeToggle(redraw)] : [] }));
     }
 
     // comments

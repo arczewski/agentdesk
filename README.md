@@ -111,6 +111,8 @@ app-like window without browser chrome, set **Settings → Browser command** to 
   `$COMPARE_FROM` / `$COMPARE_TO`) saying what is compared with what, the git
   command to see it and the changed files. Open it from Source control → ⋯ →
   Compare, branch/commit right-click menus, or the Review panel ("Change…").
+  Changed files show as a flat list with full paths or grouped in folders
+  (the switch next to the list; folders fold, and next/previous file follows the tree).
 - **Review in a worktree**: *New review session* has a **Work branch** field and,
   with a merge request host set, **Pick merge request…**. Picking one fetches its
   target and source (a fork's source through the MR head ref, as branch `mr-N`),
