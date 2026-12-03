@@ -315,6 +315,8 @@ label.chk { display: inline-flex; align-items: center; gap: 6px; cursor: pointer
 .diff tr.del td { background: rgba(242, 117, 109, .08); }
 .diff tr.del td.sg { color: var(--red); }
 .diff td.code-del { background: rgba(242, 117, 109, .1); }
+/* removed code (and every line of a deleted file) reads as removed: red text, no syntax colours */
+.diff tr.del td, .diff tr.del td *, .diff td.code-del, .diff td.code-del * { color: var(--red); }
 .diff td.empty { background: repeating-linear-gradient(135deg, transparent 0 6px, var(--hatch) 6px 12px); }
 .diff tr.hunk td { background: rgba(124, 156, 255, .06); color: var(--hunk-fg); padding: 3px 10px; }
 .diff tr.crow td { background: transparent; padding: 0; }
