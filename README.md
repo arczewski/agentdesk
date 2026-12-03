@@ -111,6 +111,14 @@ app-like window without browser chrome, set **Settings → Browser command** to 
   `$COMPARE_FROM` / `$COMPARE_TO`) saying what is compared with what, the git
   command to see it and the changed files. Open it from Source control → ⋯ →
   Compare, branch/commit right-click menus, or the Review panel ("Change…").
+- **Review in a worktree**: *New review session* has a **Work branch** field and,
+  with a merge request host set, **Pick merge request…**. Picking one fetches its
+  target and source (a fork's source through the MR head ref, as branch `mr-N`),
+  uses `<remote>/<target>` as the base and links the session to it. A branch other
+  than the checked-out one opens in its own worktree in `<repo>.reviews/` (or the
+  worktree that already has it), so your checkout and its uncommitted changes stay
+  untouched. Closing the session offers to remove that worktree (the branch is kept;
+  uncommitted changes there are shown before anything is deleted).
 - **Merge requests**: link a review session to a merge request of the project
   (*Link merge request…* lists the open ones; the one from the checked-out branch
   comes first) and post comments to it: **Push accepted** posts every accepted

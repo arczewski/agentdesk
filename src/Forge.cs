@@ -33,6 +33,9 @@ public abstract class Forge
     /// Post each note inline on its file/line, or as a general comment naming the place when the host refuses the line.
     public abstract List<ForgeResult> Push(JsonObject mr, IReadOnlyList<ForgeNote> notes);
 
+    /// The ref the forge keeps for a merge request's head commit (works for merge requests from forks too).
+    public string HeadRef(long id) => Kind == "glab" ? $"refs/merge-requests/{id}/head" : $"refs/pull/{id}/head";
+
     public JsonObject Info() => new()
     {
         ["kind"] = Kind, ["remote"] = Remote.Name, ["host"] = Remote.Host, ["project"] = Remote.Project,

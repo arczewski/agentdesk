@@ -155,6 +155,11 @@ export async function linkMrDialog() {
     }) }, 'Unlink') : null,
     buttons: [{ label: 'Cancel' }, { label: 'Link', primary: true, busyLabel: 'Linking…', onClick: () => link(idIn.value) }],
   });
+  await fillMrList(list, { selected: s.mr?.id, onPick: async (m) => { await link(m.id); dlg.close(); } });
+}
+
+/** Load the project's open merge requests into `list`; clicking one calls `onPick(item, info)`. Returns the list info (kind, remote, …) or null. */
+async function fillMrList(list, { selected, onPick }) {
   try {
     const r = await api('/api/forge/mrs');
     const items = (r.items || []).slice().sort((a, b) => (b.source === r.branch) - (a.source === r.branch));
@@ -162,8 +167,8 @@ export async function linkMrDialog() {
     clear(list).append(h('div', { class: 'muted', style: { fontSize: '12px' } }, `${r.host}/${r.project} · remote ${r.remote} · ${items.length} open`),
       items.length ? null : h('div', { class: 'muted pad' }, 'No open merge requests.'),
       ...items.map(m => h('div', {
-        class: `list-row mr-row ${s.mr && s.mr.id === m.id ? 'sel' : ''}`, title: m.url,
-        onclick: guard(async () => { await link(m.id); dlg.close(); }),
+        class: `list-row mr-row ${selected === m.id ? 'sel' : ''}`, title: m.url,
+        onclick: guard(() => onPick(m, r)),
       },
         h('span', { class: 'mono muted' }, pre + m.id),
         h('span', { class: 'ellipsis grow' }, m.title),
@@ -171,9 +176,36 @@ export async function linkMrDialog() {
         m.source === r.branch ? h('span', { class: 'badge green', title: 'Its source branch is the checked-out branch' }, 'this branch') : null,
         h('span', { class: 'mono muted', style: { fontSize: '11px' } }, `${m.source} → ${m.target}`),
         m.author ? h('span', { class: 'muted', style: { fontSize: '11px' } }, m.author) : null)));
+    return r;
   } catch (e) {
     clear(list).append(h('div', { class: 'warn', style: { whiteSpace: 'pre-wrap' } }, e.message));
+    return null;
   }
+}
+
+/** Choose an open merge request of this project (or type its number). Resolves to { m, info } or null. */
+export function pickMrDialog(selected) {
+  return new Promise(res => {
+    let done = false, info = null;
+    const finish = (v) => { done = true; res(v); dlg.close(); };
+    const list = h('div', { class: 'mr-list' }, h('div', { class: 'row muted' }, spinner(14), 'Loading open merge requests…'));
+    const idIn = h('input', { type: 'text', placeholder: 'number, e.g. 42', style: { width: '140px' },
+      onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); dlg.buttons[1].click(); } } });
+    const dlg = modal({
+      title: 'Pick merge request', wide: true,
+      body: h('div', { class: 'col' }, list, h('div', { class: 'row', style: { marginTop: '6px' } }, h('span', { class: 'muted' }, 'Or by number'), idIn)),
+      buttons: [{ label: 'Cancel' }, { label: 'Use', primary: true, onClick: async () => {
+        const n = idIn.value.trim().replace(/^[!#]/, '');
+        if (!/^\d+$/.test(n)) { toast('Enter the merge request number or pick one from the list', 'warn'); return false; }
+        const it = (info?.items || []).find(m => m.id === Number(n));
+        if (it) { finish({ m: it, info }); return; }
+        toast(`${n} is not in the list of open merge requests`, 'warn');
+        return false;
+      } }],
+      onClose: () => { if (!done) res(null); },
+    });
+    fillMrList(list, { selected, onPick: (m, r) => finish({ m, info: r }) }).then(r => { info = r; });
+  });
 }
 
 /** The session's merge request row: link, push accepted, change. */
@@ -275,24 +307,62 @@ async function branchesForSelect() {
 
 export async function newSessionDialog(kind = 'review') {
   const [names, base] = await Promise.all([branchesForSelect(), api('/api/git/defaultbase').catch(() => ({ base: '' }))]);
+  const forge = kind === 'review' && S.settings?.merged?.forgeCli && S.settings.merged.forgeCli !== 'off';
   return new Promise(res => {
     const title = h('input', { type: 'text', placeholder: kind === 'review' ? `Review ${S.state.branch}` : 'Short title', autofocus: true });
     const baseIn = h('input', { type: 'text', value: base.base, list: 'dl-branches' });
+    const branchIn = h('input', { type: 'text', value: S.state.branch, list: 'dl-branches', placeholder: S.state.branch });
     const dl = h('datalist', { id: 'dl-branches' }, names.map(n => h('option', { value: n })));
     const details = kind === 'implement' ? h('textarea', { rows: 10, placeholder: 'Describe what should be implemented…' }) : null;
+    let picked = null;  // { m, info } from the merge request list
+    let autoTitle = '';
+    const mrInfo = h('span', { class: 'ellipsis grow muted' });
+    const mrClear = h('button', { class: 'iconbtn', title: 'Do not use a merge request', style: { display: 'none' } }, icon('x', 13));
+    const showPicked = () => {
+      const pre = picked?.info.kind === 'glab' ? '!' : '#';
+      mrInfo.textContent = picked ? `${pre}${picked.m.id} ${picked.m.title} (${picked.m.source} → ${picked.m.target})` : 'Pick an open merge request to review its source branch against its target.';
+      mrInfo.classList.toggle('muted', !picked);
+      mrClear.style.display = picked ? '' : 'none';
+      branchIn.disabled = !!picked;
+    };
+    mrClear.onclick = () => { picked = null; branchIn.value = S.state.branch; baseIn.value = base.base; if (title.value === autoTitle) title.value = ''; showPicked(); };
+    const pickBtn = h('button', { class: 'btn small', onclick: guard(async () => {
+      const p = await pickMrDialog(picked?.m.id);
+      if (!p) return;
+      picked = p;
+      branchIn.value = p.m.source;
+      baseIn.value = `${p.info.remote}/${p.m.target}`;
+      if (!title.value.trim() || title.value === autoTitle) title.value = autoTitle = `Review ${p.info.kind === 'glab' ? '!' : '#'}${p.m.id} ${p.m.title}`;
+      showPicked();
+    }) }, icon('mergeRequest', 13), 'Pick merge request…');
+    showPicked();
     let done = false;
     modal({
       title: kind === 'implement' ? 'New implementation session' : 'New review session',
       body: [
         h('label', { class: 'field' }, h('span', null, 'Title'), title),
         details ? h('label', { class: 'field' }, h('span', null, 'Implementation details (becomes $DETAILS)'), details) : null,
+        forge ? h('div', { class: 'field' }, h('span', null, 'Merge request'), h('div', { class: 'row' }, pickBtn, mrInfo, mrClear)) : null,
+        h('label', { class: 'field' }, h('span', null, 'Work branch (another branch opens in its own worktree; your checkout and its changes stay as they are)'), branchIn),
         h('label', { class: 'field' }, h('span', null, 'Base branch / ref (the agent reviews base...HEAD plus uncommitted work)'), baseIn, dl),
-        h('div', { class: 'hint' }, 'A session gets its own GUID folder in .agentdesk/sessions with the full history: prompts, steering, terminal output, comments and their status changes.'),
+        h('div', { class: 'hint' }, 'A session gets its own GUID folder in .agentdesk/sessions with the full history: prompts, steering, terminal output, comments and their status changes. A worktree made for the session is offered for removal when you close it.'),
       ],
       buttons: [{ label: 'Cancel' }, {
-        label: 'Create', primary: true, onClick: async () => {
+        label: 'Create', primary: true, busyLabel: 'Preparing…', onClick: async () => {
           if (details && !details.value.trim()) { toast('Please describe the implementation', 'warn'); return false; }
-          const s = await api('/api/session/new', { kind, title: title.value, base: baseIn.value.trim(), details: details ? details.value : '' });
+          const want = branchIn.value.trim();
+          let own = '';
+          if (picked || (want && want !== S.state.branch)) {
+            const r = await api('/api/review/worktree', picked ? { mr: picked.m.id } : { branch: want });
+            if (r.warning) toast(r.warning, 'warn', 9000);
+            if (r.path !== S.state.root) {
+              await app.switchWorktree(r.path);
+              if (S.state.root !== r.path) return false;  // switching was cancelled (unsaved files)
+            }
+            if (r.created) own = r.path;
+          }
+          const s = await api('/api/session/new', { kind, title: title.value, base: baseIn.value.trim(), details: details ? details.value : '', ownWorktree: own });
+          if (picked) await api('/api/forge/link', { sessionId: s.id, id: picked.m.id });
           done = true;
           await setActive(s.id);
           res(S.session);
@@ -301,6 +371,32 @@ export async function newSessionDialog(kind = 'review') {
       onClose: () => { if (!done) res(null); },
     });
   });
+}
+
+/** Close session `s`; when it made its own worktree, offer to remove it. */
+export async function closeSession(s) {
+  await api('/api/session/update', { id: s.id, status: 'closed' });
+  await setActive('');
+  if (s.ownWorktree) await removeSessionWorktree(s, { ask: true });
+}
+
+/** Remove the worktree review session `s` created (the branch stays). */
+export async function removeSessionWorktree(s, { ask = false } = {}) {
+  const path = s.ownWorktree;
+  if (ask && !await confirmDlg('Remove review worktree', `Remove the worktree this review created?\n\n${path}\n\nThe branch ${s.branch} is kept.`, { okLabel: 'Remove', cancelLabel: 'Keep' })) return false;
+  if (S.state.root === path) {
+    await app.switchWorktree(S.state.home);
+    if (S.state.root === path) return false;
+  }
+  let r = await api('/api/review/worktree-remove', { sessionId: s.id });
+  if (r.dirty) {
+    const list = r.changes.slice(0, 15).join('\n') + (r.changes.length > 15 ? `\n… ${r.changes.length - 15} more` : '');
+    if (!await confirmDlg('Worktree has changes', `${path} has changes that are not committed:\n\n${list}\n\nRemove it anyway? These changes are lost.`, { okLabel: 'Remove anyway', danger: true })) return false;
+    r = await api('/api/review/worktree-remove', { sessionId: s.id, force: true });
+  }
+  toast(`Removed worktree ${path}`, 'ok');
+  await app.reloadState();
+  return true;
 }
 
 export async function ensureSession(kind = 'review', why = 'Comments belong to a review session.') {
@@ -574,8 +670,9 @@ export class ReviewPanel {
       h('div', { class: 'row wrap' },
         h('button', { class: 'btn small', onclick: () => app.openSession(s.id) }, 'History & details'),
         s.status !== 'closed'
-          ? h('button', { class: 'btn small', onclick: guard(async () => { await api('/api/session/update', { id: s.id, status: 'closed' }); await setActive(''); }) }, 'Close session')
-          : h('button', { class: 'btn small', onclick: guard(() => api('/api/session/update', { id: s.id, status: 'active' })) }, 'Reopen'))), { key: 'session' }));
+          ? h('button', { class: 'btn small', onclick: guard(() => closeSession(s)) }, 'Close session')
+          : h('button', { class: 'btn small', onclick: guard(() => api('/api/session/update', { id: s.id, status: 'active' })) }, 'Reopen'),
+        s.status === 'closed' && s.ownWorktree ? h('button', { class: 'btn small', title: s.ownWorktree, onclick: guard(() => removeSessionWorktree(s, { ask: true })) }, 'Remove worktree') : null)), { key: 'session' }));
 
     // rounds
     if ((s.rounds || []).length) {

@@ -143,14 +143,14 @@ export function modal({ title, body, buttons = [], wide = false, xwide = false, 
   return { close, el: m, buttons: btnEls, body: m.querySelector('.modal-body') };
 }
 
-export function confirmDlg(title, message, { okLabel = 'OK', danger = false } = {}) {
+export function confirmDlg(title, message, { okLabel = 'OK', danger = false, cancelLabel = 'Cancel' } = {}) {
   return new Promise(res => {
     let done = false;
     modal({
       title,
       body: h('div', { style: { whiteSpace: 'pre-wrap' } }, message),
       buttons: [
-        { label: 'Cancel', onClick: () => { done = true; res(false); } },
+        { label: cancelLabel, onClick: () => { done = true; res(false); } },
         { label: okLabel, primary: !danger, danger, onClick: () => { done = true; res(true); } },
       ],
       onClose: () => { if (!done) res(false); },

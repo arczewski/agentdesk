@@ -274,6 +274,8 @@ public static class Api
             case ("POST", "/api/comment/delete"): return CommentDelete(app, b);
             case ("GET", "/api/forge/mrs"): return ForgeList(app);
             case ("POST", "/api/forge/link"): return ForgeLink(app, b);
+            case ("POST", "/api/review/worktree"): return ReviewWorktree(app, b);
+            case ("POST", "/api/review/worktree-remove"): return ReviewWorktreeRemove(app, b);
             case ("POST", "/api/forge/push"): return ForgePush(app, b);
             case ("POST", "/api/run/preview"): return RunPreview(app, b);
             case ("POST", "/api/run/start"):
@@ -821,6 +823,13 @@ public static class Api
             ["base"] = compare != null ? compare.S("from") : bas, ["details"] = b.S("details"), ["compare"] = compare,
             ["branch"] = Git.CurrentBranch(root), ["worktree"] = root, ["head"] = Git.Run(root, "rev-parse", "HEAD").Stdout.Trim(),
         };
+        // a worktree made for this review (by /api/review/worktree): offered for removal when the session is closed
+        if (b.S("ownWorktree") is { Length: > 0 } own)
+        {
+            var canon = Paths.Canonical(own);
+            if (canon == app.Home || !Git.Worktrees(root).Any(w => w?.S("path") == canon)) throw new UserError("ownWorktree must be another worktree of this repository");
+            extra["ownWorktree"] = canon;
+        }
         var s = app.Store.Create(kind, title, extra);
         if (kind != "adapt" || b.B("activate")) app.Store.SetState("activeSession", s.S("id"));
         app.Emit(new JsonObject { ["type"] = "session", ["id"] = s.S("id") });
@@ -1018,6 +1027,117 @@ public static class Api
         info["branch"] = Git.CurrentBranch(app.Root);
         info["items"] = f.List();
         return info;
+    }
+
+    static bool HasRef(string root, string full) => Git.Run(root, "show-ref", "--verify", "--quiet", full).Code == 0;
+
+    /// Get a worktree ready for a review, so your own checkout and its uncommitted changes stay untouched:
+    /// for merge request `mr` (fetched; its source branch, or mr-<id> when the source is in a fork) or for a local or remote `branch`.
+    /// Reuses the worktree that already has the branch checked out; otherwise adds one in <repo>.reviews/ next to the repository.
+    static JsonObject ReviewWorktree(App app, JsonNode b)
+    {
+        var root = app.Root;
+        var warn = new List<string>();
+        string branch, name, bas = "";
+        string? track = null, start = null, ffTo = null;
+        JsonObject? mrOut = null;
+        var id = b.L("mr");
+        if (id > 0)
+        {
+            var f = Forge.For(root, app.Settings());
+            var mr = f.Get(id);
+            string remote = f.Remote.Name, source = Git.CheckedRef(mr.S("source")), target = Git.CheckedRef(mr.S("target")), head = mr.S("headSha");
+            string Sha(string rev) => Git.Run(root, "rev-parse", "--verify", "-q", rev + "^{commit}").Stdout.Trim();
+            bool AtHead(string rev) => head.Length == 0 || Sha(rev) is { Length: > 0 } x && (x.StartsWith(head) || head.StartsWith(x));
+            GitOut Fetch(string refspec) => Git.Run(root, "fetch", "--no-tags", remote, refspec);
+            var t = Fetch($"+refs/heads/{target}:refs/remotes/{remote}/{target}");
+            if (t.Code != 0) throw new UserError($"Could not fetch {target} from {remote}:\n{t.Stderr.Trim()}");
+            bas = $"{remote}/{target}";
+            var gotSource = Fetch($"+refs/heads/{source}:refs/remotes/{remote}/{source}").Code == 0;
+            if (gotSource && AtHead($"refs/remotes/{remote}/{source}")) { branch = source; track = ffTo = $"{remote}/{source}"; }
+            else
+            {
+                // the source lives in a fork (or its branch moved on): use the forge's ref for the merge request head
+                var mrRef = Fetch(f.HeadRef(id));
+                if (mrRef.Code == 0) { branch = $"mr-{id}"; start = ffTo = Sha("FETCH_HEAD"); }
+                else if (gotSource)
+                {
+                    branch = source; track = ffTo = $"{remote}/{source}";
+                    warn.Add($"{remote}/{source} is not at the merge request's head commit ({head[..Math.Min(head.Length, 10)]}); reviewing it as it is.");
+                }
+                else throw new UserError($"Could not fetch the source branch {source} or {f.HeadRef(id)} from {remote}:\n{mrRef.Stderr.Trim()}");
+            }
+            name = $"mr-{id}";
+            mrOut = new JsonObject { ["id"] = id, ["title"] = mr.S("title"), ["source"] = source, ["target"] = target };
+        }
+        else
+        {
+            var want = Git.CheckedRef(b.S("branch").Trim());
+            branch = want;
+            if (!HasRef(root, $"refs/heads/{want}"))
+            {
+                var remotes = Git.Ok(root, "remote").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                var slash = want.IndexOf('/');
+                if (slash > 0 && remotes.Contains(want[..slash]) && HasRef(root, $"refs/remotes/{want}")) { branch = want[(slash + 1)..]; track = want; }
+                else track = remotes.Select(r => $"{r}/{want}").FirstOrDefault(r => HasRef(root, $"refs/remotes/{r}"))
+                    ?? throw new UserError($"There is no branch '{want}'.");
+            }
+            name = branch.Replace('/', '-');
+        }
+        Git.CheckedRef(branch);
+
+        var created = false;
+        string path;
+        if (Git.Worktrees(root).FirstOrDefault(w => w?.S("branch") == branch) is { } at) path = at.S("path");
+        else
+        {
+            var home = app.Home;
+            path = Path.Combine(Path.GetDirectoryName(home) ?? home, Path.GetFileName(home) + ".reviews", name);
+            if (Path.Exists(path)) path += "-" + Guid.NewGuid().ToString("N")[..6];
+            var args = HasRef(root, $"refs/heads/{branch}") ? new List<string> { "worktree", "add", path, branch }
+                : track != null ? ["worktree", "add", "--track", "-b", branch, path, track]
+                : ["worktree", "add", "-b", branch, path, start ?? "HEAD"];
+            var o = Git.Run(root, args);
+            if (o.Code != 0) throw new UserError($"Could not add a worktree for {branch}:\n{(o.Stderr + o.Stdout).Trim()}");
+            created = true;
+        }
+        if (ffTo != null && Git.Run(path, "merge", "--ff-only", "-q", ffTo).Code != 0)
+            warn.Add($"{branch} in {path} has commits or changes that are not in the merge request; it was left as it is.");
+        app.Emit(new JsonObject { ["type"] = "git" });
+        return new JsonObject
+        {
+            ["path"] = Paths.Canonical(path), ["branch"] = branch, ["base"] = bas, ["created"] = created,
+            ["warning"] = string.Join("\n", warn), ["mr"] = mrOut,
+        };
+    }
+
+    /// Remove the worktree a review session created (the branch is kept). With uncommitted changes and no `force`, returns the changes instead.
+    static JsonObject ReviewWorktreeRemove(App app, JsonNode b)
+    {
+        var sid = b.S("sessionId");
+        var wt = app.Store.Load(sid).S("ownWorktree");
+        if (wt.Length == 0) throw new UserError("This session did not create a worktree.");
+        if (Directory.Exists(wt))
+        {
+            var changes = Git.Run(wt, "status", "--porcelain").Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            if (changes.Length > 0 && !b.B("force"))
+                return new JsonObject { ["dirty"] = true, ["changes"] = new JsonArray(changes.Take(50).Select(c => (JsonNode?)c).ToArray()) };
+            if (Paths.Canonical(wt) == app.Root)
+            {
+                app.Root = app.Home;
+                app.Emit(new JsonObject { ["type"] = "root", ["root"] = app.Home });
+            }
+            var args = new List<string> { "worktree", "remove" };
+            if (changes.Length > 0) args.Add("--force");
+            args.Add(wt);
+            var o = Git.Run(app.Home, args);
+            if (o.Code != 0) throw new UserError($"Could not remove the worktree {wt}:\n{o.Stderr.Trim()}");
+        }
+        else Git.Run(app.Home, "worktree", "prune");
+        app.ModifySession(sid, s => { s.Remove("ownWorktree"); s["worktreeRemoved"] = Util.Now(); });
+        app.Store.Event(sid, new JsonObject { ["type"] = "worktree-removed", ["path"] = wt });
+        app.Emit(new JsonObject { ["type"] = "git" });
+        return new JsonObject { ["removed"] = wt };
     }
 
     /// Link the session to merge request `id` (0 / empty = unlink).
