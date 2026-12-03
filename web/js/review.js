@@ -602,6 +602,41 @@ export async function runHooks(event, vars = {}, sessionId = '') {
 
 const ACTION_LABEL = { review: 'Review', fix: 'Fix', implement: 'Implement', adapt: 'Adapt / improve steering' };
 
+/**
+ * Ask for the task requirements of review session `s` (what the change should do), saved as the session's
+ * details and given to the agent in every review round. Before the first review (`first`), Skip goes on without.
+ * Resolves false only when cancelled.
+ */
+export function requirementsDialog(s, { first = false } = {}) {
+  const pre = s.details || s.mr?.description || '';
+  const ta = h('textarea', { rows: 12, placeholder: 'e.g. the ticket text, acceptance criteria, what must not change…', autofocus: true }, pre);
+  ta.value = pre;
+  return new Promise(res => {
+    let done = false;
+    const save = async () => {
+      const v = ta.value.trim();
+      if (v !== (s.details || '').trim()) {
+        await api('/api/session/update', { id: s.id, details: v });
+        await loadActiveSession();
+      }
+      done = true; res(true);
+    };
+    modal({
+      title: first ? 'Task requirements for this review' : 'Task requirements',
+      wide: true,
+      body: [h('div', { class: 'hint' }, 'What should these changes do? The agent checks the changes against this and reports anything missing or different. It is kept with the session and used in every review round.'
+          + (!s.details && s.mr?.description ? ` Prefilled from the description of ${mrLabel(s.mr)}.` : '')), ta],
+      buttons: [
+        { label: 'Cancel' },
+        first ? { label: 'Skip', onClick: () => { done = true; res(true); } } : null,
+        { label: first ? 'Start review' : 'Save', primary: true, onClick: save },
+      ].filter(Boolean),
+      onClose: () => { if (!done) res(false); },
+    });
+    ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); ta.closest('.modal')?.querySelector('.modal-foot .btn.primary, button.primary')?.click(); } });
+  });
+}
+
 export async function runAction(action) {
   let s = S.session;
   let details = '';
@@ -621,6 +656,10 @@ export async function runAction(action) {
     }
   } else {
     if (!s || s.status === 'closed') { s = await ensureSession('review'); if (!s) return; }
+    if (action === 'review' && !(s.rounds || []).some(r => r.action === 'review')) {
+      if (!await requirementsDialog(s, { first: true })) return;
+      s = S.session || s;
+    }
     if (action === 'fix') {
       const n = (s.comments || []).filter(c => (c.author === 'user' && c.status === 'open') || (c.author === 'agent' && c.status === 'accepted')).length;
       if (!n && !await confirmDlg('Nothing to fix', 'There are no open comments or accepted agent findings in this session. Run fix anyway?', { okLabel: 'Run anyway' })) return;
@@ -743,6 +782,7 @@ export class ReviewPanel {
       s.kind !== 'adapt' && S.settings?.merged?.forgeCli && S.settings.merged.forgeCli !== 'off' ? mrRow(s) : null,
       h('div', { class: 'row wrap' },
         h('button', { class: 'btn small', onclick: () => app.openSession(s.id) }, 'History & details'),
+        s.kind === 'review' ? h('button', { class: `btn small ${s.details ? '' : 'ghost'}`, title: s.details ? `Task requirements:\n${s.details.slice(0, 400)}` : 'Add the task requirements the review checks the changes against', onclick: guard(() => requirementsDialog(s)) }, 'Requirements') : null,
         s.status !== 'closed'
           ? h('button', { class: 'btn small', onclick: guard(() => closeSession(s)) }, 'Close session')
           : h('button', { class: 'btn small', onclick: guard(() => api('/api/session/update', { id: s.id, status: 'active' })) }, 'Reopen'),

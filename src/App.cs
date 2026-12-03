@@ -345,7 +345,10 @@ public sealed class App
         bool explicitCompare = session["compare"].S("from").Length > 0;
         if (!template.Contains("COMPARE") && (action is "review" or "fix" || explicitCompare) && action != "adapt")
             body = compareText.TrimEnd() + "\n\n" + body;
-        if (!template.Contains("DETAILS") && details.Trim().Length > 0) body += "\n\n## Task\n" + details;
+        if (!template.Contains("DETAILS") && details.Trim().Length > 0)
+            body += action == "review"
+                ? "\n\n## Task requirements\nWhat these changes are meant to do. Check that they meet these requirements and report anything missing, different or beyond them.\n\n" + details
+                : "\n\n## Task\n" + details;
         if (!template.Contains("COMMENTS") && commentsText.Length > 0) body += "\n\n" + commentsText;
         if (!template.Contains("HISTORY") && historyText.Length > 0) body += "\n\n" + historyText;
         var promptText = !string.IsNullOrWhiteSpace(promptOverride) ? promptOverride! : Prompt.WithSteering(body, settings, action);

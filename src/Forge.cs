@@ -178,7 +178,7 @@ public sealed class GitLab(string root, ForgeRemote remote) : Forge(root, remote
         ["id"] = m.L("iid"), ["title"] = m.S("title"), ["url"] = m.S("web_url"),
         ["source"] = m.S("source_branch"), ["target"] = m.S("target_branch"),
         ["author"] = m["author"].S("username"), ["draft"] = m.B("draft") || m.B("work_in_progress"),
-        ["updated"] = m.S("updated_at"),
+        ["updated"] = m.S("updated_at"), ["description"] = Util.Head(m.S("description"), 20000),
         ["headSha"] = m["diff_refs"].S("head_sha"), ["baseSha"] = m["diff_refs"].S("base_sha"), ["startSha"] = m["diff_refs"].S("start_sha"),
     };
 
@@ -283,7 +283,7 @@ public sealed class Forgejo(string root, ForgeRemote remote) : Forge(root, remot
         ["id"] = p.L("number"), ["title"] = p.S("title"), ["url"] = p.S("html_url"),
         ["source"] = p["head"].S("ref"), ["target"] = p["base"].S("ref"),
         ["author"] = p["user"].S("login"), ["draft"] = p.B("draft") || Regex.IsMatch(p.S("title"), @"^\s*(\[?WIP\]?|Draft):?\s", RegexOptions.IgnoreCase),
-        ["updated"] = p.S("updated_at"),
+        ["updated"] = p.S("updated_at"), ["description"] = Util.Head(p.S("body"), 20000),
         ["headSha"] = p["head"].S("sha"), ["baseSha"] = p.S("merge_base"), ["startSha"] = p["base"].S("sha"),
     };
 
