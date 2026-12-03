@@ -528,6 +528,8 @@ table.kv td:first-child { color: var(--fg3); white-space: nowrap; }
 .rv-empty { padding: 3px 14px 6px 30px; font-size: 12px; }
 .btn.rv-btn.yes { color: var(--green); border-color: var(--green); }
 .btn.rv-btn.stale { color: var(--yellow); }
+.diff.no-comments tr.crow, .diff.no-comments .crest { display: none; }
+.btn.cm-toggle.on { color: var(--accent); border-color: var(--accent-ring); background: var(--accent-soft); }
 .section-title .grow { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---------------------------------------------------------------- waiting indicators */

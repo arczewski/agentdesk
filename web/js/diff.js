@@ -68,8 +68,9 @@ export class DiffView {
    * ref: version shown on the new side ('' = working tree); oldRef: version on the old side
    * onComment: called after a comment was added (compare view uses it)
    * modeKey: localStorage key for the unified/side-by-side preference
+   * commentsKey: localStorage key for showing/hiding comments; with it, `commentsBtn` toggles them
    */
-  constructor({ title, load, commentable = false, subtitle, ref = '', oldRef = '', onComment, modeKey = 'diffMode', defaultMode = 'unified', bare = false }) {
+  constructor({ title, load, commentable = false, subtitle, ref = '', oldRef = '', onComment, modeKey = 'diffMode', defaultMode = 'unified', bare = false, commentsKey = null }) {
     this.load = load;
     this.commentable = commentable;
     this.ref = ref;
@@ -83,6 +84,10 @@ export class DiffView {
     this.modeBtn = h('button', { class: 'btn small', onclick: () => { this.mode = this.mode === 'unified' ? 'split' : 'unified'; lsSet(this.modeKey, this.mode); this.modeBtn.textContent = this.modeLabel(); this.render(); } }, this.modeLabel());
     this.body = h('div', { class: `diff ${commentable ? 'commentable' : ''}` });
     this.nav = commentNav((d) => this.gotoComment(d));
+    this.commentsKey = commentsKey;
+    this.commentsShown = commentsKey ? lsGet(commentsKey, true) !== false : true;
+    this.commentsBtn = commentsKey ? h('button', { class: 'btn small cm-toggle', onclick: () => this.setCommentsShown(!this.commentsShown) }) : null;
+    this.setCommentsShown(this.commentsShown, false);
     this.toolbar = h('div', { class: 'toolbar', style: bare ? { display: 'none' } : {} },
       h('span', { class: 'path grow' }, title || ''),
       subtitle ? h('span', { class: 'muted', style: { fontSize: '12px' } }, subtitle) : null,
@@ -94,6 +99,24 @@ export class DiffView {
   }
 
   toggleMode() { this.modeBtn.click(); }
+
+  /** Show or hide the comments in this diff (remembered under `commentsKey`). */
+  setCommentsShown(on, remember = true) {
+    this.commentsShown = !!on;
+    if (remember && this.commentsKey) lsSet(this.commentsKey, this.commentsShown);
+    this.body.classList.toggle('no-comments', !this.commentsShown);
+    this.updateCommentsBtn();
+  }
+
+  updateCommentsBtn() {
+    const b = this.commentsBtn;
+    if (!b) return;
+    const n = this.body.querySelectorAll('.comment[data-cid]').length;
+    clear(b).append(icon(this.commentsShown ? 'review' : 'commentOff', 13), `Comments${!this.commentsShown && n ? ` (${n})` : ''}`);
+    b.classList.toggle('on', this.commentsShown);
+    b.setAttribute('aria-pressed', String(this.commentsShown));
+    b.title = this.commentsShown ? 'Comments shown. Click to hide them' : `Comments hidden${n ? ` (${n} in this file)` : ''}. Click to show them`;
+  }
 
   modeLabel() { return this.mode === 'unified' ? 'Side by side' : 'Unified'; }
 
@@ -112,6 +135,7 @@ export class DiffView {
     for (const f of this.files) this.body.append(this.renderFile(f));
     this.body.scrollTop = st;
     this.nav.setCount(this.body.querySelectorAll('.comment[data-cid]').length);
+    this.updateCommentsBtn();
   }
 
   /** Comments shown in the diff, top to bottom (skips folded files). */
@@ -127,6 +151,7 @@ export class DiffView {
 
   /** Previous (-1) / next (+1) comment relative to the scroll position; wraps around. */
   gotoComment(delta) {
+    if (!this.commentsShown) this.setCommentsShown(true);
     const els = this.commentEls();
     if (!els.length) return;
     const top = this.body.getBoundingClientRect().top, mark = Math.min(120, this.body.clientHeight / 3);
@@ -176,6 +201,7 @@ export class DiffView {
   revealComment(id) {
     const el = this.body.querySelector(`.comment[data-cid="${CSS.escape(id)}"]`);
     if (!el) return false;
+    if (!this.commentsShown) this.setCommentsShown(true);
     this.showComment(el);
     return true;
   }
@@ -228,7 +254,7 @@ export class DiffView {
     const lnCell = (num, side, text, extraCls = '') => {
       const can = this.commentable && num && !(side === 'new' && f.status === 'D');
       return h('td', { class: `ln ${can ? 'can' : ''} ${extraCls}`, title: can ? 'Comment on this line' : null,
-        onclick: can ? () => addCommentFlow({ file: path, line: num, side, snippet: text, ref: this.ref, oldRef: this.oldRef, oldFile: f.oldPath, onAdded: this.onComment }) : null }, num ? String(num) : '');
+        onclick: can ? () => addCommentFlow({ file: path, line: num, side, snippet: text, ref: this.ref, oldRef: this.oldRef, oldFile: f.oldPath, onAdded: async () => { if (!this.commentsShown) this.setCommentsShown(true); await this.onComment?.(); } }) : null }, num ? String(num) : '');
     };
 
     const table = h('table', { class: hl ? 'lang-' + lang : '' }, this.mode === 'unified'
@@ -281,8 +307,8 @@ export class DiffView {
     }
     const rest = comments.filter(c => !used.has(c.id));
     if (rest.length) {
-      content.append(h('div', { class: 'hint', style: { padding: '4px 10px' } }, 'Comments on lines outside the visible hunks:'),
-        rest.map(c => renderComment(c, { onLoc: () => app.openFile(path, c.line, c.endLine) })));
+      content.append(h('div', { class: 'crest' }, h('div', { class: 'hint', style: { padding: '4px 10px' } }, 'Comments on lines outside the visible hunks:'),
+        rest.map(c => renderComment(c, { onLoc: () => app.openFile(path, c.line, c.endLine) }))));
     }
     content.append(table);
     return wrap;

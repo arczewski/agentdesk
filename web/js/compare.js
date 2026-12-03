@@ -192,15 +192,17 @@ export class CompareView {
     const oldRef = dots === 3 ? (d.mergeBase || from) : from;
     const order = this.ordered();
     const idx = order.indexOf(f);
+    // whole file: so much context that git puts the entire file in one hunk
+    const ctx = () => lsGet('compareWholeFile', false) ? 100000 : 4;
     const load = async () => {
       const q = to
-        ? { mode: 'range', base: `${from}${dots === 2 ? '..' : '...'}${to}`, path: f.path, context: 4 }
-        : { mode: 'base', base: oldRef, path: f.path, untracked: f.status === '?' ? 1 : 0, context: 4 };
+        ? { mode: 'range', base: `${from}${dots === 2 ? '..' : '...'}${to}`, path: f.path, context: ctx() }
+        : { mode: 'base', base: oldRef, path: f.path, untracked: f.status === '?' ? 1 : 0, context: ctx() };
       return (await api(`/api/git/diff?${qs(q)}`)).diff;
     };
     this.diff = new DiffView({
       title: '', load, commentable: true, ref: to || '', oldRef,
-      modeKey: 'compareDiffMode', defaultMode: 'split', bare: true,
+      modeKey: 'compareDiffMode', defaultMode: 'split', bare: true, commentsKey: 'compareComments',
       onComment: async () => {
         // first comment in a compare view: make the active session review this comparison
         const s = S.session;
@@ -210,6 +212,16 @@ export class CompareView {
         }
       },
     });
+    const wholeBtn = h('button', { class: 'btn small cm-toggle' });
+    const setWhole = () => {
+      const on = !!lsGet('compareWholeFile', false);
+      clear(wholeBtn).append(icon('expand', 13), 'Whole file');
+      wholeBtn.classList.toggle('on', on);
+      wholeBtn.setAttribute('aria-pressed', String(on));
+      wholeBtn.title = on ? 'Showing the whole file. Click to show only the changes with a few lines around them' : 'Show the whole file with the changes marked';
+    };
+    wholeBtn.onclick = guard(async () => { lsSet('compareWholeFile', !lsGet('compareWholeFile', false)); setWhole(); await this.diff.refresh(); });
+    setWhole();
     const head = h('div', { class: 'toolbar' },
       h('span', { class: `stc ${(ST[f.status] || [])[1] || ''}` }, (ST[f.status] || [f.status])[0]),
       h('span', { class: 'path grow mono', title: f.orig ? `${f.orig} → ${f.path}` : f.path }, f.orig ? `${f.orig} → ${f.path}` : f.path),
@@ -217,6 +229,8 @@ export class CompareView {
         h('span', { class: 'del' }, (dots === 3 ? oldRef : from).slice(0, 12)), ' → ', h('span', { class: 'add' }, to || 'working tree')),
       h('button', { class: `btn small rv-btn ${reviewedState(f)}`, title: reviewedState(f) === 'yes' ? 'Marked as reviewed. Click to undo' : 'Mark as reviewed and go to the next file to review', onclick: guard(() => this.toggleReviewed(f)) },
         icon('check', 13), reviewedState(f) === 'yes' ? 'Reviewed' : reviewedState(f) === 'stale' ? 'Changed. Mark reviewed' : 'Mark reviewed'),
+      this.diff.commentsBtn,
+      wholeBtn,
       this.diff.nav.el,
       h('button', { class: 'btn small', onclick: () => this.diff.toggleMode() }, 'Unified / Side by side'),
       h('button', { class: 'iconbtn', title: 'Previous file', disabled: idx <= 0, onclick: () => this.move(-1) }, icon('arrowUp')),
