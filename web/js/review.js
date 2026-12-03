@@ -85,11 +85,36 @@ export function pushedHere(c) { return !!(S.session?.mr && c.pushed && c.pushed.
 /** Accepted findings not on the linked merge request yet. */
 export function unpushedAccepted(s = S.session) { return (s?.comments || []).filter(c => c.status === 'accepted' && !pushedHere(c)); }
 
+/** The push running now ({all} or {ids}), or null. Every push button stays disabled while it runs. */
+let pushBusy = null;
+const pushingThis = (key) => !!pushBusy && (key === 'all' ? pushBusy.all : (pushBusy.all || pushBusy.ids.includes(key)));
+
+/** A push button (`key`: 'all' or a comment id) that knows to stay disabled while a push runs. */
+function pushButton(key, label, onclick, { disabled = false, title = '' } = {}) {
+  const b = h('button', { class: 'btn small', title, onclick: guard(onclick), dataset: { push: key, idleDisabled: disabled ? '1' : '' } }, label);
+  syncPushButton(b);
+  return b;
+}
+
+function syncPushButton(b) {
+  b.disabled = !!pushBusy || b.dataset.idleDisabled === '1';
+  b.classList.toggle('busy', pushingThis(b.dataset.push));
+  const sp = b.querySelector(':scope > .spin');
+  if (pushingThis(b.dataset.push)) { if (!sp) b.prepend(spinner(12)); } else sp?.remove();
+}
+
+const syncPushButtons = () => document.querySelectorAll('button[data-push]').forEach(syncPushButton);
+
 /** Post comments to the linked merge request: `ids`, or every accepted one not pushed yet. */
 export async function pushToMr(ids = null) {
+  if (pushBusy) return;
   const s = S.session;
   if (!s?.mr) { await linkMrDialog(); if (!S.session?.mr) return; }
-  const r = await api('/api/forge/push', ids ? { sessionId: s.id, ids } : { sessionId: s.id });
+  pushBusy = ids ? { all: false, ids } : { all: true, ids: [] };
+  syncPushButtons();
+  let r;
+  try { r = await api('/api/forge/push', ids ? { sessionId: s.id, ids } : { sessionId: s.id }); }
+  finally { pushBusy = null; syncPushButtons(); }
   const where = `${mrLabel(S.session.mr)}`;
   const parts = [r.inline ? `${r.inline} on their lines` : '', r.general ? `${r.general} as general comments (line not in the MR diff)` : ''].filter(Boolean).join(', ');
   if (r.pushed) toast(`Posted ${r.pushed} comment${r.pushed === 1 ? '' : 's'} to ${where}${parts ? `: ${parts}` : ''}`, 'ok', 6000);
@@ -161,7 +186,7 @@ function mrRow(s) {
       h('a', { href: s.mr.url, target: '_blank', rel: 'noopener', class: 'ellipsis grow', title: `${s.mr.title}\n${s.mr.source} → ${s.mr.target}\n${s.mr.url}` }, `${mrLabel(s.mr)} ${s.mr.title}`),
       h('button', { class: 'iconbtn', title: 'Change or unlink', onclick: guard(linkMrDialog) }, icon('pencil', 13))),
     h('div', { class: 'row wrap' },
-      h('button', { class: 'btn small', disabled: !todo, title: todo ? 'Post every accepted finding not on the merge request yet' : 'No accepted comments left to post', onclick: guard(() => pushToMr()) }, icon('push', 13), `Push accepted (${todo})`),
+      pushButton('all', [icon('push', 13), `Push accepted (${todo})`], () => pushToMr(), { disabled: !todo, title: todo ? 'Post every accepted finding not on the merge request yet' : 'No accepted comments left to post' }),
       done ? h('span', { class: 'muted', style: { fontSize: '12px' } }, `${done} posted`) : null));
 }
 
@@ -205,7 +230,7 @@ export function renderComment(c, { onLoc } = {}) {
   const inSession = !!(S.session && S.session.comments?.some(x => x.id === c.id));
   if (inSession && S.session.mr && c.status !== 'rejected') {
     if (pushedHere(c)) acts.push(h('a', { class: 'badge green', href: c.pushed.url || S.session.mr.url, target: '_blank', rel: 'noopener', title: `Posted ${c.pushed.mode === 'inline' ? 'on its line' : 'as a general comment'} ${c.pushed.at ? new Date(c.pushed.at).toLocaleString() : ''}` }, `on ${mrLabel(S.session.mr)}`));
-    else acts.push(btn([icon('push', 13), `Push to ${mrLabel(S.session.mr)}`], () => pushToMr([c.id])));
+    else acts.push(pushButton(c.id, [icon('push', 13), `Push to ${mrLabel(S.session.mr)}`], () => pushToMr([c.id])));
   }
   const nav = inSession && c.file ? h('span', { class: 'cnav-x' },
     h('button', { class: 'iconbtn', title: 'Previous comment (any file)', onclick: guard((e) => { e.stopPropagation(); return app.gotoSessionComment(c, -1); }) }, icon('chevronLeft', 13)),

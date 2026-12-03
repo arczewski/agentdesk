@@ -1044,18 +1044,28 @@ public static class Api
     }
 
     /// Post comments to the linked merge request: `ids`, or (without ids) every accepted finding not pushed yet.
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> forgePushing = new();
+
+    /** One push per session at a time, so a double click or a second tab cannot post the same comments twice. */
     static JsonObject ForgePush(App app, JsonNode b)
     {
         var sid = b.S("sessionId");
+        if (!forgePushing.TryAdd(sid, 0)) throw new UserError("A push to the merge request is already running for this review.");
+        try { return ForgePushOnce(app, b, sid); }
+        finally { forgePushing.TryRemove(sid, out _); }
+    }
+
+    static JsonObject ForgePushOnce(App app, JsonNode b, string sid)
+    {
         var s = app.Store.Load(sid);
         var link = s["mr"] as JsonObject ?? throw new UserError("Link a merge request to this session first.");
         var key = link.S("key");
         var ids = b["ids"].StrList();
         var all = s["comments"].Items().OfType<JsonObject>().ToList();
         var pick = ids.Count > 0
-            ? all.Where(c => ids.Contains(c.S("id"))).ToList()
+            ? all.Where(c => ids.Contains(c.S("id")) && c["pushed"].S("key") != key).ToList()
             : all.Where(c => c.S("status") == "accepted" && c["pushed"].S("key") != key).ToList();
-        if (pick.Count == 0) throw new UserError(ids.Count > 0 ? "comment not found" : "No accepted comments left to push.");
+        if (pick.Count == 0) throw new UserError(ids.Count > 0 ? "Already posted to this merge request (or comment not found)." : "No accepted comments left to push.");
         var f = Forge.For(app.Root, app.Settings());
         if (link.S("kind") != f.Kind || link.S("host") != f.Remote.Host || link.S("project") != f.Remote.Project)
             throw new UserError($"This session is linked to {link.S("host")}/{link.S("project")} ({link.S("kind")}), but the settings now point at {f.Remote.Host}/{f.Remote.Project} ({f.Kind}). Link the merge request again.");
