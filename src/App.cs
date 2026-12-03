@@ -14,6 +14,8 @@ public sealed class Prepared
     public List<string> Warnings = [];
     public Dictionary<string, string> Vars = [];
     public string Key = "";
+    /// The folder the agent runs in: the session's worktree (see App.SessionDir).
+    public string Dir = "";
     public DateTime At = DateTime.UtcNow;
 }
 
@@ -113,6 +115,19 @@ public sealed class App
 
     static string RoundFile(long n, string what) => $"round-{n}.{what}";
 
+    /// Start in the folder the active session works in (a review worktree), not the folder agentdesk was started in.
+    public void FollowActiveSession()
+    {
+        try
+        {
+            var sid = Store.State().S("activeSession");
+            if (sid.Length == 0) return;
+            var w = Store.Load(sid).S("worktree");
+            if (Store.Load(sid).S("status") != "closed" && w.Length > 0 && w != Root && Directory.Exists(w) && Git.Worktrees(Root).Any(x => x?.S("path") == Paths.Canonical(w))) Root = Paths.Canonical(w);
+        }
+        catch { /* no session or not a repository: stay in the start folder */ }
+    }
+
     /// Switch the whole app to another project folder (in place, no restart).
     public string OpenProject(string dir)
     {
@@ -185,6 +200,54 @@ public sealed class App
         return p;
     }
 
+    /// The folder session `s` works in: its worktree while that still exists, else the active root.
+    public string SessionDir(JsonObject s) => s.S("worktree") is { Length: > 0 } w && Directory.Exists(w) ? w : Root;
+
+    /// Agents do not always give the path relative to the project as asked: absolute paths (often in a review
+    /// worktree), backslashes, "./" or extra leading folders. Turn such a path into one relative to `dir`.
+    public string AgentPath(string file, string dir)
+    {
+        var f = file.Trim().Replace('\\', '/');
+        while (f.StartsWith("./")) f = f[2..];
+        if (f.Length == 0) return f;
+        bool Exists(string rel) => !rel.Split('/').Contains("..") && File.Exists(Path.Combine(dir, rel));
+        if (Path.IsPathRooted(f) || (f.Length > 2 && f[1] == ':' && f[2] == '/'))
+        {
+            var full = Paths.Canonical(f);
+            var roots = new List<string> { dir, Root, Home };
+            roots.AddRange(Git.Worktrees(dir).Select(w => w.S("path")));
+            foreach (var r in roots.Where(r => r.Length > 0).Select(Paths.Canonical).Distinct())
+                if (Paths.IsUnder(full, r) && full.Length > r.Length) return Path.GetRelativePath(r, full).Replace('\\', '/');
+            f = f.TrimStart('/');
+        }
+        if (Exists(f)) return f;
+        // "a/src/x.cs" (diff prefix), "mr-12/src/x.cs", "<repo>/src/x.cs": drop leading folders until the file exists
+        var parts = f.Split('/');
+        for (int i = 1; i < Math.Min(parts.Length, 5); i++)
+        {
+            // a leading folder that exists here is real (the file may just be deleted): keep the path
+            if (Directory.Exists(Path.Combine(dir, string.Join('/', parts[..i])))) break;
+            var rest = string.Join('/', parts[i..]);
+            if (Exists(rest)) return rest;
+        }
+        return f;
+    }
+
+    /// Repair agent comment paths of session `s` (imported before AgentPath existed, or written with a different root).
+    public bool FixCommentPaths(JsonObject s)
+    {
+        var dir = SessionDir(s);
+        var changed = false;
+        foreach (var c in s["comments"].Items().OfType<JsonObject>())
+        {
+            var f = c.S("file");
+            if (f.Length == 0 || c.S("author") != "agent" || (!Path.IsPathRooted(f) && File.Exists(Path.Combine(dir, f)))) continue;
+            var fixedPath = AgentPath(f, dir);
+            if (fixedPath != f) { c["file"] = fixedPath; changed = true; }
+        }
+        return changed;
+    }
+
     public string Rel(string p)
     {
         var r = Path.GetRelativePath(Root, p);
@@ -213,9 +276,9 @@ public sealed class App
         return (sh, cmd);
     }
 
-    public Dictionary<string, string> BaseVars()
+    public Dictionary<string, string> BaseVars(string? dir = null)
     {
-        var root = Root;
+        var root = dir ?? Root;
         return new()
         {
             ["PROJECT_DIR"] = root,
@@ -236,7 +299,8 @@ public sealed class App
     {
         if (action is not ("review" or "fix" or "implement" or "adapt")) throw new UserError($"unknown action {action}");
         var settings = Settings();
-        var root = Root;
+        // a session works in its own worktree, whichever folder the window shows right now
+        var root = action == "adapt" ? Root : SessionDir(session);
         var sid = session.S("id");
         var sdir = Store.SessionDir(sid);
         long n = Store.NextRound(session);
@@ -250,7 +314,7 @@ public sealed class App
         var comments = Prompt.SelectComments(session, action);
         var max = (int)Math.Max(settings.L("historyMaxChars"), 2000);
 
-        var vars = BaseVars();
+        var vars = BaseVars(root);
         vars["SESSION_ID"] = sid;
         vars["SESSION_DIR"] = sdir;
         vars["RESPONSE_FILE"] = responseFile;
@@ -296,7 +360,7 @@ public sealed class App
         if (!commandTemplate.Contains("PROMPT")) warnings.Add("The command template does not reference $PROMPT or $PROMPT_FILE.");
         return new Prepared
         {
-            N = n, Prompt = promptText, Command = command, CommandTemplate = commandTemplate, Argv = argv,
+            N = n, Dir = root, Prompt = promptText, Command = command, CommandTemplate = commandTemplate, Argv = argv,
             PromptFile = promptFile, ResponseFile = responseFile, CommentIds = comments.Select(c => c.S("id")).ToList(),
             Details = details, Base = cmpFrom, Compare = new JsonObject { ["from"] = cmpFrom, ["to"] = cmpTo, ["dots"] = cmpDots },
             Warnings = warnings, Vars = vars, Key = PreparedKey(sid, action, details, n),
@@ -348,7 +412,7 @@ public sealed class App
             try { File.WriteAllText(Path.Combine(sdir, RoundFile(p.N, "command.txt")), p.Command); } catch { }
             try { File.Delete(p.ResponseFile); } catch { }
             var settings = Settings();
-            var vars = BaseVars();
+            var vars = BaseVars(p.Dir);
             vars["PROMPT_FILE"] = p.PromptFile;
             vars["RESPONSE_FILE"] = p.ResponseFile;
             vars["SESSION_ID"] = sid;
@@ -358,7 +422,7 @@ public sealed class App
             long n = p.N;
             try
             {
-                term = Terms.Spawn(Hub, new SpawnOpts($"{action} #{n}", "agent", p.CommandTemplate, p.Argv, Root, EnvFromVars(vars), cols, rows,
+                term = Terms.Spawn(Hub, new SpawnOpts($"{action} #{n}", "agent", p.CommandTemplate, p.Argv, p.Dir, EnvFromVars(vars), cols, rows,
                     Path.Combine(sdir, RoundFile(n, "terminal.log")), (sid, n)), (_, code) =>
                 {
                     try
@@ -468,8 +532,7 @@ public sealed class App
                         imported++;
                         continue;
                     }
-                    var file = c.S("file");
-                    if (file.StartsWith("./")) file = file[2..];
+                    var file = AgentPath(c.S("file"), SessionDir(s));
                     if (file.Length == 0 && action != "review") continue; // a summary line, not anchored anywhere
                     var added = new JsonObject
                     {

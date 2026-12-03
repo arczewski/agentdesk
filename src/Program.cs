@@ -96,6 +96,7 @@ Environment: AGENTDESK_BIND, AGENTDESK_PORT, AGENTDESK_ALLOW_HOSTS (comma separa
         var app = new App(home, token) { ExtraHosts = extraHosts };
         app.Store.Ensure();
         app.AddRecent(home);
+        app.FollowActiveSession();
 
         // ---- web server ----
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [] });

@@ -32,6 +32,7 @@ public static class SelfTest
             ("prompt snippet", Snippet),
             ("prompt history: comments + replies only", History),
             ("merge request remotes", Remotes),
+            ("agent comment paths", AgentPaths),
             ("pty echo + exit code", PtyEcho),
         };
         foreach (var (name, body) in tests)
@@ -180,6 +181,25 @@ public static class SelfTest
     static void Snippet()
     {
         Eq(Prompt.SnippetFromText("a\nb\nc\nd\ne\n", 3, 3), "     1 | a\n     2 | b\n>    3 | c\n     4 | d\n     5 | e\n", "snippet with marker");
+    }
+
+    static void AgentPaths()
+    {
+        var dir = Paths.Canonical(Directory.CreateTempSubdirectory("agentdesk-paths-").FullName);
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(dir, "src", "app"));
+            File.WriteAllText(Path.Combine(dir, "src", "app", "x.cs"), "");
+            var app = new App(dir, "t");
+            Eq(app.AgentPath("src/app/x.cs", dir), "src/app/x.cs", "relative stays");
+            Eq(app.AgentPath(Path.Combine(dir, "src", "app", "x.cs"), dir), "src/app/x.cs", "absolute inside the folder");
+            Eq(app.AgentPath("./src\\app\\x.cs", dir), "src/app/x.cs", "./ and backslashes");
+            Eq(app.AgentPath("a/src/app/x.cs", dir), "src/app/x.cs", "diff prefix");
+            Eq(app.AgentPath("mr-12/src/app/x.cs", dir), "src/app/x.cs", "worktree folder prefix");
+            Eq(app.AgentPath("src/app/gone.cs", dir), "src/app/gone.cs", "deleted file under a real folder is kept");
+            Eq(app.AgentPath("/elsewhere/y.cs", dir), "elsewhere/y.cs", "unknown absolute path loses its root only");
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
     }
 
     static void Remotes()

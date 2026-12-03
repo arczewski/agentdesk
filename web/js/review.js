@@ -295,7 +295,15 @@ export async function setActive(id) {
   await api('/api/session/activate', { id: id || '' });
   S.activeId = id || '';
   await loadActiveSession();
+  await followSessionWorktree();
   app.onSessionChanged();
+}
+
+/** A session works in the worktree it was started in (e.g. a review worktree): open that worktree when it is not the one shown. */
+export async function followSessionWorktree(s = S.session) {
+  const w = s?.worktree;
+  if (!w || w === S.state.root || s.status === 'closed' || !(S.state.worktrees || []).some(x => x.path === w)) return;
+  await app.switchWorktree(w);
 }
 
 async function branchesForSelect() {
@@ -597,6 +605,7 @@ const ACTION_LABEL = { review: 'Review', fix: 'Fix', implement: 'Implement', ada
 export async function runAction(action) {
   let s = S.session;
   let details = '';
+  if (action !== 'adapt') await followSessionWorktree(s);  // show the folder the agent works in
   if (action === 'adapt') {
     const ok = await confirmDlg('Adapt / Improve', `The agent will read the last ${S.settings?.merged?.adaptSessionCount || 10} sessions (prompts, your comments, accepted/rejected findings, agent summaries) and suggest 10 improvements to the steering rules. You choose which ones to apply.`, { okLabel: 'Prepare prompt' });
     if (!ok) return;

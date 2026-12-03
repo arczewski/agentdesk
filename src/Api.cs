@@ -246,7 +246,7 @@ public static class Api
             case ("POST", "/api/session/activate"):
             {
                 var id = b.S("id");
-                if (id.Length > 0) app.Store.Load(id);
+                if (id.Length > 0 && app.FixCommentPaths(app.Store.Load(id))) app.ModifySession(id, s => app.FixCommentPaths(s));
                 app.Store.SetState("activeSession", id);
                 app.Emit(new JsonObject { ["type"] = "session", ["id"] = id });
                 return Ok();
