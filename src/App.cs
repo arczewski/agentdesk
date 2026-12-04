@@ -279,6 +279,12 @@ public sealed class App
         return env;
     }
 
+    /// Appended to a review of a session that was reviewed before.
+    public const string ReReviewNote = """
+## Re-review
+Look at the human reviewer's notes and at the changes to the code since the last review, if there are any, and re-review those changes and notes. If an earlier comment needs to be reopened (it is marked resolved, rejected or fixed but the problem is still there), reopen it: add {"id": "<id of that comment>", "status": "reopen", "text": "<why it is not resolved>"} to "comments" instead of writing it as a new finding.
+""";
+
     public Prepared PrepareRun(JsonObject session, string action, string details, string? promptOverride)
     {
         if (action is not ("review" or "fix" or "implement" or "adapt")) throw new UserError($"unknown action {action}");
@@ -335,6 +341,8 @@ public sealed class App
                 : "\n\n## Task\n" + details;
         if (!template.Contains("COMMENTS") && commentsText.Length > 0) body += "\n\n" + commentsText;
         if (!template.Contains("HISTORY") && historyText.Length > 0) body += "\n\n" + historyText;
+        if (action == "review" && session["rounds"].Items().Any(r => r.S("action") == "review"))
+            body += "\n\n" + ReReviewNote;
         var promptText = !string.IsNullOrWhiteSpace(promptOverride) ? promptOverride! : Prompt.WithSteering(body, settings, action);
         vars["PROMPT"] = promptText;
         var commandTemplate = Config.CommandFor(settings, action);
@@ -506,11 +514,26 @@ public sealed class App
                     if (text.Length == 0) continue;
                     // Fix / implement: {"id": "<comment id>", "status": "fixed|declined", "text": …} answers an
                     // existing comment (shown as an agent reply on it); everything else is a new comment.
-                    var target = action != "review" && c.S("id").Length > 0
+                    // Review: {"id": …, "status": "reopen", "text": …} reopens an earlier comment.
+                    var st = c.S("status").Trim().ToLowerInvariant();
+                    var reopen = action == "review" && st is "reopen" or "reopened";
+                    var target = (action != "review" || reopen) && c.S("id").Length > 0
                         ? cs.OfType<JsonObject>().FirstOrDefault(x => x.S("id") == c.S("id")) : null;
+                    if (target != null && reopen)
+                    {
+                        var was = target.S("status");
+                        if (target.S("author") == "agent") { if (was is "resolved" or "rejected") target["status"] = was == "resolved" ? "accepted" : "pending"; }
+                        else if (was != "open") target["status"] = "open";
+                        target.Arr("replies").Add(new JsonObject
+                        {
+                            ["author"] = "agent", ["text"] = text, ["status"] = "reopened", ["round"] = n, ["at"] = Util.Now(),
+                        });
+                        Store.Unreview(s, target.S("file"));
+                        imported++;
+                        continue;
+                    }
                     if (target != null)
                     {
-                        var st = c.S("status").Trim().ToLowerInvariant();
                         target.Arr("replies").Add(new JsonObject
                         {
                             ["author"] = "agent", ["text"] = text, ["status"] = st is "fixed" or "declined" ? st : "",

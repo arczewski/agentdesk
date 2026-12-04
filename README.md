@@ -98,7 +98,10 @@ app-like window without browser chrome, set **Settings → Browser command** to 
   + `Ctrl/⌘+Shift+M` for a range. Comments live in the active **session**.
   - **Review / Re-review** launches the review agent with your comments. Re-review
     automatically adds the previous agent responses and the status of every
-    earlier comment (rejected findings are marked "do not raise again").
+    earlier comment (rejected findings are marked "do not raise again"). It also
+    asks the agent to re-check your notes and the code changed since, and to
+    reopen an earlier comment whose problem is still there (shown as a
+    "reopened" reply on that comment).
   - The agent writes findings to `$RESPONSE_FILE`; they are imported live and
     appear inline as agent comments you **accept / reject / edit / reply** to.
   - **Fix** sends your open comments + accepted findings with the fix prompt.
