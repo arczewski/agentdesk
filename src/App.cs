@@ -25,14 +25,15 @@ public sealed class App
     string _home, _root;
     public readonly string UserDir;
     public readonly string Token;
-    public int Port;
+    /// Short stable id of this project (see Projects.IdFor); the browser addresses it with /?p=<id>.
+    public string Id = "";
+    /// Set when the project is closed: background loops stop.
+    public volatile bool Closed;
     public readonly Hub Hub = new();
     public readonly Terms Terms = new();
     public readonly Store Store;
     /// Guards session files (load → modify → save). Re-entrant.
     public readonly object Lock = new();
-    public List<string> ExtraHosts = [];
-
     public App(string home, string token)
     {
         _home = _root = home;
@@ -126,23 +127,6 @@ public sealed class App
             if (Store.Load(sid).S("status") != "closed" && w.Length > 0 && w != Root && Directory.Exists(w) && Git.Worktrees(Root).Any(x => x?.S("path") == Paths.Canonical(w))) Root = Paths.Canonical(w);
         }
         catch { /* no session or not a repository: stay in the start folder */ }
-    }
-
-    /// Switch the whole app to another project folder (in place, no restart).
-    public string OpenProject(string dir)
-    {
-        if (!Directory.Exists(dir)) throw new UserError($"not a directory: {dir}");
-        var canon = Paths.Canonical(dir);
-        var home = Git.Toplevel(canon) ?? canon;
-        lock (Lock)
-        {
-            lock (_paths) { _home = home; _root = home; }
-            Store.Dir = Path.Combine(home, Config.DirName);
-        }
-        Store.Ensure();
-        AddRecent(home);
-        Emit(new JsonObject { ["type"] = "project", ["home"] = home });
-        return home;
     }
 
     string RecentPath => Path.Combine(UserDir, "recent.json");
@@ -572,7 +556,7 @@ public sealed class App
     {
         _ = Task.Run(async () =>
         {
-            while (true)
+            while (!Closed)
             {
                 await Task.Delay(2000);
                 foreach (var t in Terms.All())

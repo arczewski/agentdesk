@@ -243,5 +243,6 @@ export class CompareView {
   }
 }
 
-export function lastCompare() { return lsGet('lastCompare', null); }
-export function rememberCompare(spec) { lsSet('lastCompare', spec); }
+// per project: tabs of different projects share this browser storage
+export function lastCompare() { return lsGet(`lastCompare:${S.state.home}`, null); }
+export function rememberCompare(spec) { lsSet(`lastCompare:${S.state.home}`, spec); }

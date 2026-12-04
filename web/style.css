@@ -72,8 +72,16 @@ svg.ic { flex-shrink: 0; display: block; }
 #topbar { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 12px; background: var(--bg2); border-bottom: 1px solid var(--line); flex-shrink: 0; }
 #topbar .brand { font-weight: 650; letter-spacing: -.2px; color: var(--fg); display: inline-flex; align-items: center; gap: 7px; }
 #topbar .brand::before { content: ""; width: 10px; height: 10px; border-radius: 3px; background: linear-gradient(135deg, var(--accent), var(--purple)); }
-#topbar .proj { color: var(--fg2); font-weight: 500; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: var(--radius); cursor: pointer; }
+#topbar .proj-strip { display: inline-flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; }
+#topbar .proj { color: var(--fg3); font-weight: 500; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px 0 8px; border-radius: var(--radius); cursor: pointer; max-width: 200px; border: 1px solid transparent; }
 #topbar .proj:hover { background: var(--bg3); color: var(--fg); }
+#topbar .proj.on { color: var(--fg); background: var(--bg3); border-color: var(--line2); cursor: default; }
+#topbar .proj .proj-x { width: 18px; height: 18px; opacity: 0; }
+#topbar .proj:hover .proj-x, #topbar .proj.on .proj-x { opacity: .7; }
+#topbar .proj-run { width: 7px; height: 7px; border-radius: 50%; background: var(--green); flex: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--green) 25%, transparent); }
+.closed-overlay { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--bg) 88%, transparent); }
+.closed-box { text-align: center; padding: 28px 32px; background: var(--bg2); border: 1px solid var(--line2); border-radius: 10px; box-shadow: var(--shadow); max-width: 560px; }
+.closed-box h2 { margin: 0 0 6px; font-size: 17px; }
 #topbar .grow { flex: 1; }
 #topbar select { max-width: 280px; height: 28px; }
 .session-pill { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 13px; background: var(--bg3); border: 1px solid var(--line2); cursor: pointer; max-width: 360px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--fg2); font-size: 12.5px; }

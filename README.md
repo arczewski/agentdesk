@@ -68,9 +68,12 @@ app-like window without browser chrome, set **Settings → Browser command** to 
 
 ## Features
 
-- **Open folder**: switch to another project from the UI (click the project
-  name, the folder icon in Explorer, or `Ctrl/⌘+O`) — folder browser plus
-  recent projects; the switch happens in place, running terminals keep running.
+- **Several projects at once**: one agentdesk server keeps many projects open, each
+  in its own browser tab (`/?p=<id>`). The project strip in the top bar shows them
+  (a green dot while an agent runs); click one to bring its tab forward, **+** (or
+  `Ctrl/⌘+O`, or the folder icon in Explorer) opens another folder as a project,
+  and **×** closes one (stopping its terminals). Each project has its own
+  sessions, terminals and worktree; open projects are reopened after a restart.
 - **Explorer** (lazy tree, git decorations, ignored files dimmed), quick open
   `Ctrl/⌘+P` with `file:line`, text search `Ctrl/⌘+Shift+F` (git grep).
 - **Editor**: line numbers, go to line, save, detects files changed on disk by

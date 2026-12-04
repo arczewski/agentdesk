@@ -17,6 +17,9 @@ export const app = {};
 
 /** Shared reactive-ish state. */
 export const S = {
+  // the project this browser tab shows (/?p=<id>); one agentdesk server can have several open
+  pid: new URLSearchParams(location.search).get('p') || '',
+  projects: null,   // /api/projects
   state: null,      // /api/state
   settings: null,   // /api/settings
   git: null,        // /api/git/status
@@ -60,12 +63,14 @@ export function qs(obj) {
 }
 
 export async function api(path, body) {
+  const headers = S.pid ? { 'X-AgentDesk-Project': S.pid } : {};
   const opts = body === undefined
-    ? { method: 'GET' }
-    : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-AgentDesk': '1' }, body: JSON.stringify(body) };
+    ? { method: 'GET', headers }
+    : { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json', 'X-AgentDesk': '1' }, body: JSON.stringify(body) };
   const r = await fetch(path, opts);
   let j;
   try { j = await r.json(); } catch { throw new Error(`HTTP ${r.status}`); }
+  if (r.status === 410) { S.closedHome = j?.home || ''; if (app.projectClosed) app.projectClosed(); }
   if (!r.ok) throw new Error(j && j.error ? j.error : `HTTP ${r.status}`);
   return j;
 }

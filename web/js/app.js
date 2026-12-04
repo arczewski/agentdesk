@@ -524,7 +524,7 @@ function renderTopbar() {
   const s = S.session;
   tb.append(
     h('span', { class: 'brand' }, 'agentdesk'),
-    h('span', { class: 'proj', title: `${st.home}\nClick to open another folder (Ctrl/Cmd+O)`, onclick: () => openFolderDialog().catch(errToast) }, svgIcon('folder', 14), st.homeName, svgIcon('chevronDown', 12)),
+    projectStrip(),
     st.isRepo ? wt : null,
     h('span', { class: `session-pill ${s ? '' : 'none'}`, title: 'Active session — click to open', onclick: () => app.showView('review') },
       svgIcon(s ? 'review' : 'dot', 13), s ? `${s.kind}: ${s.title}` : 'no active session'),
@@ -534,6 +534,69 @@ function renderTopbar() {
     h('button', { class: 'btn impl', title: 'Start an implementation session', onclick: guard(() => runAction('implement')) }, svgIcon('zap', 14), 'Implement'),
     h('button', { class: 'btn adapt', title: 'Suggest steering improvements from the last sessions', onclick: guard(() => runAction('adapt')) }, svgIcon('sparkles', 14), 'Adapt'));
 }
+
+// ------------------------------------------------------------------ projects (one per browser tab)
+
+/** Open projects as tabs: this one highlighted; another one focuses (or opens) its own browser tab. */
+function projectStrip() {
+  const list = S.projects?.projects || [{ id: S.pid, name: S.state.homeName, home: S.state.home, running: 0 }];
+  return h('span', { class: 'proj-strip' },
+    list.map(p => h('span', {
+      class: `proj ${p.id === S.pid ? 'on' : ''}`, title: `${p.home}${p.branch ? `\n${p.branch}` : ''}${p.running ? `\n${p.running} agent(s) running` : ''}${p.id === S.pid ? '' : '\nClick to switch to its tab'}`,
+      onclick: () => { if (p.id !== S.pid) app.openProjectTab(p.id); },
+    },
+    svgIcon('folder', 13), h('span', { class: 'ellipsis' }, p.name),
+    p.running ? h('span', { class: 'proj-run', title: `${p.running} agent(s) running` }) : null,
+    list.length > 1 ? h('button', { class: 'iconbtn proj-x', title: 'Close this project', onclick: guard((e) => { e.stopPropagation(); return app.closeProject(p); }) }, svgIcon('x', 12)) : null)),
+    h('button', { class: 'iconbtn', title: 'Open another folder as a project (Ctrl/Cmd+O)', onclick: () => openFolderDialog().catch(errToast) }, svgIcon('plus', 14)));
+}
+
+app.refreshProjects = async () => {
+  try {
+    const p = await api('/api/projects');
+    const changed = JSON.stringify(p) !== JSON.stringify(S.projects);
+    S.projects = p;
+    if (changed && S.state) renderTopbar();
+  } catch { /* offline */ }
+};
+
+/** Bring the browser tab of project `id` to the front, opening it when it is not open yet. */
+app.openProjectTab = (id) => {
+  const name = `agentdesk-${id}`;
+  const url = `/?p=${encodeURIComponent(id)}`;
+  const w = window.open('', name);
+  if (!w) { location.href = url; return; }  // pop-ups blocked: switch this tab instead
+  try { if (w.location.href === 'about:blank') w.location.href = url; } catch { w.location.href = url; }
+  w.focus();
+};
+
+app.closeProject = async (p) => {
+  const running = p.running ? `\n\n${p.running} agent(s) running in it will be stopped.` : '';
+  if (!await confirmDlg('Close project', `Close ${p.name}?\n${p.home}${running}\n\nIts sessions stay in its .agentdesk folder; open it again any time.`, { okLabel: 'Close project', danger: !!p.running })) return;
+  S.projects = await api('/api/projects/close', { id: p.id });
+  renderTopbar();
+};
+
+/** This tab's project was closed (here or in another tab): offer to reopen it or go to another one. */
+app.projectClosed = async () => {
+  if (document.getElementById('closed-overlay')) return;
+  const box = h('div', { id: 'closed-overlay', class: 'closed-overlay' });
+  document.body.append(box);
+  const home = S.state?.home || S.closedHome || '';
+  // the other open projects (this request needs no project of its own)
+  const list = await fetch('/api/projects').then(r => r.json()).catch(() => null);
+  const others = (list?.projects || []).filter(p => p.id !== S.pid);
+  box.append(
+    h('div', { class: 'closed-box' },
+      h('h2', null, `${S.state?.homeName || (home ? home.split(/[\\/]/).pop() : 'This project')} was closed`),
+      h('div', { class: 'muted mono' }, home),
+      h('div', { class: 'row wrap', style: { marginTop: '14px', justifyContent: 'center' } },
+        home ? h('button', { class: 'btn primary', onclick: guard(async () => {
+          const r = await api('/api/projects/open', { path: home });
+          location.href = `/?p=${encodeURIComponent(r.id)}`;
+        }) }, 'Open it again') : null,
+        others.map(p => h('button', { class: 'btn', onclick: () => { location.href = `/?p=${encodeURIComponent(p.id)}`; } }, `Go to ${p.name}`)))));
+};
 
 app.updateStatusbar = () => {
   const sb = clear(document.getElementById('statusbar'));
@@ -641,7 +704,7 @@ app.applyUiSettings = () => {
 // ------------------------------------------------------------------ events
 
 function connectEvents() {
-  const es = new EventSource('/api/events');
+  const es = new EventSource(`/api/events?p=${encodeURIComponent(S.pid)}`);
   const onFs = debounce(() => { invalidateFiles(); if (currentView === 'explorer') views.explorer.render().catch(() => {}); }, 300);
   const onSession = debounce(async (ids) => {
     await loadActiveSession();
@@ -666,7 +729,7 @@ function connectEvents() {
         if (currentView === 'steering' && !views.steering.dirty) views.steering.render().catch(() => {});
         break;
       case 'root': app.reloadState().then(() => app.refreshGit()); break;
-      case 'project': if (ev.home !== S.state.home) location.reload(); break;
+      case 'project-closed': es.close(); app.projectClosed(); break;
     }
   };
   es.onerror = () => {
@@ -788,11 +851,15 @@ function shortcuts() {
 
 async function main() {
   try {
-    [S.state, S.settings] = await Promise.all([api('/api/state'), api('/api/settings')]);
+    [S.state, S.settings, S.projects] = await Promise.all([api('/api/state'), api('/api/settings'), api('/api/projects').catch(() => null)]);
   } catch (e) {
+    if (e.message === 'project-closed') { app.projectClosed(); return; }
     document.body.textContent = `agentdesk: ${e.message}. Re-open the URL printed in the console.`;
     return;
   }
+  // a tab without ?p= shows the default project: make its address name it, so reloads and links keep it
+  if (!S.pid || S.pid !== S.state.id) { S.pid = S.state.id; history.replaceState(null, '', `/?p=${encodeURIComponent(S.pid)}`); }
+  window.name = `agentdesk-${S.pid}`;  // lets the project strip in other tabs bring this tab forward
   document.title = `${S.state.homeName} — agentdesk`;
   S.activeId = S.state.activeSession || '';
   app.applyUiSettings();
@@ -824,6 +891,9 @@ async function main() {
   addEventListener('focus', () => reviewProjectSettings());
   await app.terms.load();
   await restoreLayout();
+  // the other projects (opened or closed from other tabs, agents running) for the project strip
+  addEventListener('focus', () => app.refreshProjects());
+  setInterval(() => { if (document.visibilityState === 'visible') app.refreshProjects(); }, 15000);
   // background polling: git status + open file changes made by agents
   setInterval(() => {
     if (document.visibilityState !== 'visible') return;

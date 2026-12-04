@@ -255,10 +255,13 @@ export async function openFolderDialog() {
   const recentEl = h('div');
   const openBtnLabel = h('span', null, 'Open this folder');
 
+  // a project opens in its own browser tab (this one keeps its project); an open one is brought forward
   const doOpen = async (p) => {
-    if (app.hasUnsaved && app.hasUnsaved() && !await confirmDlg('Unsaved changes', 'You have unsaved changes that will be lost. Open the other folder anyway?', { danger: true, okLabel: 'Open anyway' })) return false;
-    await api('/api/project/open', { path: p });
-    location.reload();
+    const r = await api('/api/projects/open', { path: p });
+    dlg.close();
+    await app.refreshProjects();
+    if (r.id === S.pid) toast(`${r.name} is the project of this tab`, 'info');
+    else app.openProjectTab(r.id);
   };
   const row = (name, path, repo, ic) => h('div', { class: `fp-row ${repo ? 'repo' : ''}`, title: path, onclick: () => go(path) },
     icon(ic || (repo ? 'branch' : 'folder'), 15), h('span', { class: 'ellipsis' }, name),
@@ -287,8 +290,8 @@ export async function openFolderDialog() {
           h('button', { class: 'iconbtn', title: 'Remove from recent', onclick: guard(async (e) => { e.stopPropagation(); drawRecent(await api('/api/recent/remove', { path: x.path })); }) }, icon('x', 14)))))));
   };
 
-  modal({
-    title: 'Open folder',
+  const dlg = modal({
+    title: 'Open folder as a project',
     wide: true,
     body: [
       recentEl,
@@ -299,9 +302,9 @@ export async function openFolderDialog() {
           pathIn,
           h('label', { class: 'chk' }, hiddenCb, 'hidden'))),
       list,
-      h('div', { class: 'hint' }, 'Click a folder to go into it, then open it. Opening a folder inside a git repository opens the repository root. Running terminals keep running.'),
+      h('div', { class: 'hint' }, 'Click a folder to go into it, then open it. Opening a folder inside a git repository opens the repository root. It opens in its own browser tab; this project and its running agents stay as they are.'),
     ],
-    buttons: [{ label: 'Cancel' }, { label: openBtnLabel, primary: true, onClick: () => cur && doOpen(cur.path) }],
+    buttons: [{ label: 'Cancel' }, { label: openBtnLabel, primary: true, onClick: async () => { if (cur) await doOpen(cur.path); return false; } }],
   });
   api('/api/recent').then(drawRecent).catch(() => {});
   const start = await api(`/api/browse?${qs({ path: S.state.home })}`).catch(() => null);

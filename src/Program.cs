@@ -93,10 +93,9 @@ Environment: AGENTDESK_BIND, AGENTDESK_PORT, AGENTDESK_ALLOW_HOSTS (comma separa
         }
         else token = Util.Token();
 
-        var app = new App(home, token) { ExtraHosts = extraHosts };
-        app.Store.Ensure();
-        app.AddRecent(home);
-        app.FollowActiveSession();
+        var projects = new Projects(token) { ExtraHosts = extraHosts };
+        var app = projects.Open(home, remember: false);  // the start folder is the default project
+        projects.Restore();
 
         // ---- web server ----
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [] });
@@ -110,7 +109,7 @@ Environment: AGENTDESK_BIND, AGENTDESK_PORT, AGENTDESK_ALLOW_HOSTS (comma separa
             o.Listen(ip, port);
         });
         var web = builder.Build();
-        web.Run(ctx => Api.Handle(ctx, app));
+        web.Run(ctx => Api.Handle(ctx, projects));
         try { web.StartAsync().GetAwaiter().GetResult(); }
         catch (Exception e)
         {
@@ -118,17 +117,14 @@ Environment: AGENTDESK_BIND, AGENTDESK_PORT, AGENTDESK_ALLOW_HOSTS (comma separa
             return 1;
         }
         var addr = web.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
-        app.Port = new Uri(addr.Replace("0.0.0.0", "127.0.0.1").Replace("[::]", "127.0.0.1")).Port;
+        projects.Port = new Uri(addr.Replace("0.0.0.0", "127.0.0.1").Replace("[::]", "127.0.0.1")).Port;
 
-        var removed = app.Cleanup();
-        if (removed > 0) Console.WriteLine($"cleaned up {removed} old session(s)");
         _ = Task.Run(async () =>
         {
-            while (true) { await Task.Delay(TimeSpan.FromHours(6)); try { app.Cleanup(); } catch { } }
+            while (true) { await Task.Delay(TimeSpan.FromHours(6)); foreach (var a in projects.All()) try { a.Cleanup(); } catch { } }
         });
-        app.WatchResponses();
 
-        var url = $"http://127.0.0.1:{app.Port}/?token={token}";
+        var url = $"http://127.0.0.1:{projects.Port}/?token={token}";
         Console.WriteLine($"agentdesk {Version} — project: {home}");
         if (bind is not ("127.0.0.1" or "localhost" or "::1"))
             Console.WriteLine($"WARNING: listening on {bind} — anyone who can reach this port and knows the token can run commands as this user.");
@@ -138,7 +134,7 @@ Environment: AGENTDESK_BIND, AGENTDESK_PORT, AGENTDESK_ALLOW_HOSTS (comma separa
         Console.WriteLine("(Ctrl+C to quit)");
         if (open) OpenBrowser(url, app.Settings().S("browserCommand"));
         web.WaitForShutdown();
-        foreach (var t in app.Terms.All()) t.Kill();
+        foreach (var a in projects.All()) foreach (var t in a.Terms.All()) t.Kill();
         return 0;
     }
 

@@ -12,10 +12,10 @@ public static class Api
     const string Csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
                        "connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 
-    static string CookieName(App app) => $"agentdesk_{app.Port}";
+    static string CookieName(Projects ps) => $"agentdesk_{ps.Port}";
 
-    static IEnumerable<string> AllowedHosts(App app) =>
-        new[] { $"127.0.0.1:{app.Port}", $"localhost:{app.Port}" }.Concat(app.ExtraHosts);
+    static IEnumerable<string> AllowedHosts(Projects ps) =>
+        new[] { $"127.0.0.1:{ps.Port}", $"localhost:{ps.Port}" }.Concat(ps.ExtraHosts);
 
     static bool CtEq(string a, string b) =>
         CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(a), Encoding.UTF8.GetBytes(b));
@@ -33,7 +33,7 @@ public static class Api
 
     static Task SendErr(HttpResponse res, int status, string msg) => SendJson(res, status, new JsonObject { ["error"] = msg });
 
-    public static async Task Handle(HttpContext ctx, App app)
+    public static async Task Handle(HttpContext ctx, Projects ps)
     {
         var req = ctx.Request;
         var res = ctx.Response;
@@ -42,13 +42,13 @@ public static class Api
         res.Headers["X-Frame-Options"] = "DENY";
         res.Headers["Referrer-Policy"] = "no-referrer";
         var host = req.Headers.Host.ToString();
-        if (!AllowedHosts(app).Any(h => h.Equals(host, StringComparison.OrdinalIgnoreCase)))
+        if (!AllowedHosts(ps).Any(h => h.Equals(host, StringComparison.OrdinalIgnoreCase)))
         {
             await SendErr(res, 403, "forbidden host");
             return;
         }
-        var cookie = req.Cookies[CookieName(app)];
-        bool authed = cookie != null && CtEq(cookie, app.Token);
+        var cookie = req.Cookies[CookieName(ps)];
+        bool authed = cookie != null && CtEq(cookie, ps.Token);
         var path = req.Path.Value ?? "/";
         var method = req.Method;
         string Q(string k) => req.Query[k].ToString();
@@ -58,10 +58,11 @@ public static class Api
             var token = Q("token");
             if (token.Length > 0)
             {
-                if (!CtEq(token, app.Token)) { await Send(res, 403, "text/plain", "invalid token"u8.ToArray()); return; }
-                res.Headers["Set-Cookie"] = $"{CookieName(app)}={app.Token}; HttpOnly; SameSite=Strict; Path=/";
+                if (!CtEq(token, ps.Token)) { await Send(res, 403, "text/plain", "invalid token"u8.ToArray()); return; }
+                res.Headers["Set-Cookie"] = $"{CookieName(ps)}={ps.Token}; HttpOnly; SameSite=Strict; Path=/";
                 res.StatusCode = 302;
-                res.Headers.Location = "/";
+                var keep = Q("p");
+                res.Headers.Location = keep.Length > 0 && ps.Get(keep) != null ? $"/?p={keep}" : "/";
                 return;
             }
             if (!authed)
@@ -83,9 +84,19 @@ public static class Api
         if (method == "POST")
         {
             var origin = req.Headers.Origin.ToString();
-            bool originOk = origin.Length == 0 || AllowedHosts(app).Any(h => origin.Equals("http://" + h, StringComparison.OrdinalIgnoreCase));
+            bool originOk = origin.Length == 0 || AllowedHosts(ps).Any(h => origin.Equals("http://" + h, StringComparison.OrdinalIgnoreCase));
             if (!originOk || req.Headers["X-AgentDesk"].ToString() != "1") { await SendErr(res, 403, "cross-origin request rejected"); return; }
         }
+        // which project: X-AgentDesk-Project header (fetch) or ?p= (the event stream); none = the default project
+        var pid = req.Headers["X-AgentDesk-Project"].ToString();
+        if (pid.Length == 0) pid = Q("p");
+        var app = pid.Length == 0 ? ps.Default : ps.Get(pid);
+        if (app == null && !path.StartsWith("/api/projects"))
+        {
+            await SendJson(res, 410, new JsonObject { ["error"] = "project-closed", ["home"] = ps.ClosedHome(pid) });
+            return;
+        }
+        app ??= ps.Default;
         if (path == "/api/events") { await Events(ctx, app); return; }
 
         JsonNode b = new JsonObject();
@@ -97,7 +108,7 @@ public static class Api
         JsonNode? result;
         try
         {
-            result = Route(app, method, path, Q, b);
+            result = path.StartsWith("/api/projects") ? ProjectsRoute(ps, method, path, b) : Route(app, method, path, Q, b);
         }
         catch (UserError e) { await SendErr(res, 400, e.Message); return; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -160,6 +171,23 @@ public static class Api
 
     static JsonObject Ok() => new() { ["ok"] = true };
 
+    /// Open projects: list, open a folder (or return it when already open), close one.
+    static JsonNode? ProjectsRoute(Projects ps, string method, string path, JsonNode b)
+    {
+        switch (method, path)
+        {
+            case ("GET", "/api/projects"): return ps.List();
+            case ("POST", "/api/projects/open"):
+            {
+                var p = b.S("path").Trim();
+                if (p.Length == 0) throw new UserError("path required");
+                return ps.Info(ps.Open(p));
+            }
+            case ("POST", "/api/projects/close"): ps.Close(b.S("id")); return ps.List();
+        }
+        return null;
+    }
+
     static JsonNode? Route(App app, string method, string path, Func<string, string> q, JsonNode b)
     {
         string root() => app.Root;
@@ -173,12 +201,6 @@ public static class Api
             case ("GET", "/api/browse"): return Browse(q("path"), q("hidden") == "1");
             case ("GET", "/api/recent"): return Recent(app);
             case ("POST", "/api/recent/remove"): app.RemoveRecent(b.S("path")); return Recent(app);
-            case ("POST", "/api/project/open"):
-            {
-                var p = b.S("path").Trim();
-                if (p.Length == 0) throw new UserError("path required");
-                return new JsonObject { ["home"] = app.OpenProject(p) };
-            }
 
             case ("GET", "/api/fs/list"): return FsList(app, q("path"));
             case ("GET", "/api/fs/read"): return FsRead(app, q("path"));
@@ -306,7 +328,7 @@ public static class Api
         var home = app.Home;
         return new JsonObject
         {
-            ["home"] = home, ["root"] = root, ["name"] = Path.GetFileName(root), ["homeName"] = Path.GetFileName(home),
+            ["id"] = app.Id, ["home"] = home, ["root"] = root, ["name"] = Path.GetFileName(root), ["homeName"] = Path.GetFileName(home),
             ["platform"] = OperatingSystem.IsWindows() ? "windows" : OperatingSystem.IsMacOS() ? "macos" : "linux",
             ["branch"] = Git.CurrentBranch(root), ["isRepo"] = Git.GitDir(root) != null, ["worktrees"] = Git.Worktrees(root),
             ["activeSession"] = app.Store.State().S("activeSession"), ["dataDir"] = app.Data,
